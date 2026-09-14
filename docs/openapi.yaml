@@ -1,0 +1,524 @@
+openapi: 3.1.0
+info:
+  title: Relay API
+  version: 0.1.0
+  description: Self-hosted webhook gateway API.
+
+servers:
+  - url: http://localhost:8080
+
+tags:
+  - name: Ingestion
+  - name: Sources
+  - name: Destinations
+  - name: Events
+  - name: Deliveries
+  - name: Operations
+
+# NOTE: WS /api/stream is a WebSocket endpoint and is not represented here;
+# see docs/05-API.md for its message contract.
+
+paths:
+  /in/{sourceId}:
+    post:
+      tags: [Ingestion]
+      operationId: ingestWebhook
+      parameters:
+        - name: sourceId
+          in: path
+          required: true
+          schema: { type: string }
+      description: >-
+        Relay always captures the raw request body before any parsing,
+        regardless of the declared Content-Type, and verifies provider
+        signatures over those exact bytes (see ADR-006). The body is never
+        parsed and re-serialized before verification.
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+          "*/*":
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: Event durably accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IngestResponse"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/sources:
+    get:
+      tags: [Sources]
+      security: [{ bearerAuth: [] }]
+      operationId: listSources
+      responses:
+        "200":
+          description: Sources for the authenticated project.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Source" }
+    post:
+      tags: [Sources]
+      security: [{ bearerAuth: [] }]
+      operationId: createSource
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SourceCreate" }
+      responses:
+        "201":
+          description: >-
+            Source created. Returns the plaintext signing secret once; it is
+            not returned on subsequent reads.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Source" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/sources/{id}:
+    get:
+      tags: [Sources]
+      security: [{ bearerAuth: [] }]
+      operationId: getSource
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+      responses:
+        "200":
+          description: Source details.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Source" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Sources]
+      security: [{ bearerAuth: [] }]
+      operationId: updateSource
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SourceUpdate" }
+      responses:
+        "200":
+          description: Source updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Source" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Sources]
+      security: [{ bearerAuth: [] }]
+      operationId: deleteSource
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+      responses:
+        "200": { description: Source deleted. }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/destinations:
+    get:
+      tags: [Destinations]
+      security: [{ bearerAuth: [] }]
+      operationId: listDestinations
+      responses:
+        "200":
+          description: Destinations for the authenticated project.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Destination" }
+    post:
+      tags: [Destinations]
+      security: [{ bearerAuth: [] }]
+      operationId: createDestination
+      description: >-
+        Destination creation must validate URL policy before persistence in
+        hosted mode (see docs/06-SECURITY.md SSRF section).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DestinationCreate" }
+      responses:
+        "201":
+          description: >-
+            Destination created. Returns the plaintext signing secret once;
+            it is not returned on subsequent reads.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Destination" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/destinations/{id}:
+    get:
+      tags: [Destinations]
+      security: [{ bearerAuth: [] }]
+      operationId: getDestination
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+      responses:
+        "200":
+          description: Destination details.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Destination" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Destinations]
+      security: [{ bearerAuth: [] }]
+      operationId: updateDestination
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DestinationUpdate" }
+      responses:
+        "200":
+          description: Destination updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Destination" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Destinations]
+      security: [{ bearerAuth: [] }]
+      operationId: deleteDestination
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+      responses:
+        "200": { description: Destination deleted. }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/events:
+    get:
+      tags: [Events]
+      security: [{ bearerAuth: [] }]
+      operationId: listEvents
+      parameters:
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+        - name: sourceId
+          in: query
+          schema: { type: string }
+        - name: destinationId
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { type: string }
+        - name: dedupKey
+          in: query
+          schema: { type: string }
+        - name: receivedAfter
+          in: query
+          schema: { type: string, format: date-time }
+        - name: receivedBefore
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        "200":
+          description: Cursor-paginated events.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventList"
+
+  /api/v1/events/{id}:
+    get:
+      tags: [Events]
+      security: [{ bearerAuth: [] }]
+      operationId: getEvent
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+      responses:
+        "200":
+          description: Event details.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Event"
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/events/{id}/replay:
+    post:
+      tags: [Events]
+      security: [{ bearerAuth: [] }]
+      operationId: replayEvent
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 8 }
+      responses:
+        "200":
+          description: Replay request accepted/idempotently resolved.
+        "409":
+          description: Idempotency key reused with different request.
+
+  /api/v1/deliveries/{id}:
+    get:
+      tags: [Deliveries]
+      security: [{ bearerAuth: [] }]
+      operationId: getDelivery
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+      responses:
+        "200":
+          description: Delivery details.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Delivery"
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/deliveries/{id}/replay:
+    post:
+      tags: [Deliveries]
+      security: [{ bearerAuth: [] }]
+      operationId: replayDelivery
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 8 }
+      responses:
+        "200":
+          description: Replay request accepted/idempotently resolved.
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Idempotency key reused with different request.
+
+  /api/v1/deliveries/{id}/attempts:
+    get:
+      tags: [Deliveries]
+      security: [{ bearerAuth: [] }]
+      operationId: listAttempts
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Attempt history.
+
+  /healthz:
+    get:
+      tags: [Operations]
+      operationId: health
+      responses:
+        "200": { description: Process is alive. }
+
+  /readyz:
+    get:
+      tags: [Operations]
+      operationId: readiness
+      responses:
+        "200": { description: Runtime is ready. }
+        "503": { description: Runtime is not ready. }
+
+  /metrics:
+    get:
+      tags: [Operations]
+      operationId: metrics
+      responses:
+        "200":
+          description: Prometheus metrics.
+          content:
+            text/plain:
+              schema: { type: string }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+    Cursor:
+      name: cursor
+      in: query
+      schema: { type: string }
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 50
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            requestId: { type: string }
+
+    IngestResponse:
+      type: object
+      required: [id, duplicate]
+      properties:
+        id: { type: string }
+        duplicate: { type: boolean }
+
+    Event:
+      type: object
+      required: [id, receivedAt, bodySize]
+      properties:
+        id: { type: string }
+        receivedAt: { type: string, format: date-time }
+        bodySize: { type: integer, minimum: 0 }
+        signatureValid: { type: boolean, nullable: true }
+
+    Delivery:
+      type: object
+      required: [id, eventId, destinationId, status]
+      properties:
+        id: { type: string }
+        eventId: { type: string }
+        destinationId: { type: string }
+        status:
+          type: string
+          enum: [pending, in_flight, succeeded, failed, dead, paused]
+        attemptCount: { type: integer, minimum: 0 }
+
+    Source:
+      type: object
+      required: [id, projectId, name, provider, createdAt]
+      properties:
+        id: { type: string }
+        projectId: { type: string }
+        name: { type: string }
+        provider: { type: string }
+        createdAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time, nullable: true }
+        signingSecret:
+          type: string
+          nullable: true
+          description: Present only in the create response.
+
+    SourceCreate:
+      type: object
+      required: [name, provider]
+      properties:
+        name: { type: string }
+        provider: { type: string }
+        expiresAt: { type: string, format: date-time, nullable: true }
+
+    SourceUpdate:
+      type: object
+      properties:
+        name: { type: string }
+        expiresAt: { type: string, format: date-time, nullable: true }
+
+    Destination:
+      type: object
+      required: [id, projectId, sourceId, name, type, url, createdAt]
+      properties:
+        id: { type: string }
+        projectId: { type: string }
+        sourceId: { type: string }
+        name: { type: string }
+        type: { type: string }
+        url: { type: string, format: uri }
+        maxConcurrency: { type: integer, minimum: 1, nullable: true }
+        rateLimitRps: { type: number, minimum: 0, nullable: true }
+        circuitState: { type: string, nullable: true }
+        disabledAt: { type: string, format: date-time, nullable: true }
+        createdAt: { type: string, format: date-time }
+        signingSecret:
+          type: string
+          nullable: true
+          description: Present only in the create response.
+
+    DestinationCreate:
+      type: object
+      required: [sourceId, name, type, url]
+      properties:
+        sourceId: { type: string }
+        name: { type: string }
+        type: { type: string }
+        url: { type: string, format: uri }
+        maxConcurrency: { type: integer, minimum: 1 }
+        rateLimitRps: { type: number, minimum: 0 }
+
+    DestinationUpdate:
+      type: object
+      properties:
+        name: { type: string }
+        url: { type: string, format: uri }
+        maxConcurrency: { type: integer, minimum: 1 }
+        rateLimitRps: { type: number, minimum: 0 }
+        disabledAt: { type: string, format: date-time, nullable: true }
+
+    EventList:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Event"
+        nextCursor:
+          type: string
+          nullable: true
+
+  responses:
+    BadRequest:
+      description: Bad request.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unauthorized:
+      description: Unauthorized.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    PayloadTooLarge:
+      description: Payload too large.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: Resource not found.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
