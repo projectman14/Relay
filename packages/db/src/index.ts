@@ -2,12 +2,27 @@
  * @relay/db — PostgreSQL schema, migrations, transactions, and queries.
  *
  * The schema (projects, sources, destinations, events, deliveries,
- * attempts — docs/03-DATA-MODEL.md) and connection/migration tooling are
- * implemented. Repository/query modules and transactional ingest logic are
- * a follow-up feature — this package stays infrastructure, not business
- * logic. See CLAUDE.md "Architecture boundaries".
+ * attempts — docs/03-DATA-MODEL.md), connection/migration tooling, and the
+ * ingestion persistence queries are implemented. This package stays
+ * infrastructure — no business rules (dedup-key selection, signature
+ * verification, initial delivery state, etc. live in packages/core and
+ * apps/api). See CLAUDE.md "Architecture boundaries".
  */
 
 export { closeDb, createDb, pingDb } from './client.js';
 export type { RelayDb, RelayDbConfig, RelayDbHandle } from './client.js';
 export * as schema from './schema.js';
+
+export type { DestinationRow } from './queries/destinations.js';
+export { listActiveDestinationsForSource } from './queries/destinations.js';
+
+export type {
+  EventRow,
+  IngestEventResult,
+  NewDeliveryInput,
+  NewEventInput,
+} from './queries/ingest.js';
+export { ingestEvent } from './queries/ingest.js';
+
+export type { SourceRow } from './queries/sources.js';
+export { findSourceById, isSourceExpired } from './queries/sources.js';

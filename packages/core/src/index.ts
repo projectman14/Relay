@@ -45,9 +45,12 @@ export type { DeliveryStatus } from './delivery/status.js';
 
 export {
   claimDelivery,
+  createPendingDelivery,
   DEFAULT_LEASE_DURATION_MS,
   expireLease,
   pauseForCircuitOpen,
   recordAttemptResult,
   resumeFromPause,
 } from './delivery/transitions.js';
+
+export { generateUlid } from './ulid.js';

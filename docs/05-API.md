@@ -31,7 +31,7 @@ Request:
 - raw body;
 - provider headers.
 
-Success:
+Success (`201`, per "HTTP status guidance" — a new event was created):
 
 ```json
 {
@@ -40,7 +40,8 @@ Success:
 }
 ```
 
-Duplicate:
+Duplicate (`200`, per "HTTP status guidance" — a successful action, but no
+resource was created):
 
 ```json
 {

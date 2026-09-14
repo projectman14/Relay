@@ -72,6 +72,14 @@ export const projects = pgTable('projects', {
  * docs/06-SECURITY.md "Secret management" and apps/api's ENCRYPTION_KEY).
  * This package never decrypts secrets; it only persists/retrieves
  * ciphertext.
+ *
+ * `signing_secret_ciphertext` is nullable: `null` means this source has no
+ * signature verification configured, and inbound requests are accepted
+ * without a signature check. docs/03-DATA-MODEL.md does not state
+ * nullability either way; this corrects the original schema PR, which made
+ * the column NOT NULL without considering the "source without a configured
+ * verification mechanism" case ingestion needs to represent — see
+ * CHANGELOG.md.
  */
 export const sources = pgTable('sources', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -80,7 +88,7 @@ export const sources = pgTable('sources', {
     .references(() => projects.id, { onDelete: 'restrict' }),
   name: text('name').notNull(),
   provider: text('provider').notNull(),
-  signingSecretCiphertext: text('signing_secret_ciphertext').notNull(),
+  signingSecretCiphertext: text('signing_secret_ciphertext'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   expiresAt: timestamp('expires_at', { withTimezone: true }),
 });
@@ -162,7 +170,14 @@ export const events = pgTable(
     body: bytea('body').notNull(),
     bodySize: integer('body_size').notNull(),
     contentType: text('content_type'),
-    signatureValid: boolean('signature_valid').notNull(),
+    // `true` = a configured signature check passed; `null` = the source had
+    // no verification configured, so the check was not applicable. `false`
+    // is never actually persisted under the current ingestion design: an
+    // invalid signature rejects the request entirely rather than creating
+    // an event row (see apps/api's ingestion flow) — the column allows
+    // `false` only defensively, for a possible future design that persists
+    // rejected attempts for inspection.
+    signatureValid: boolean('signature_valid'),
     dedupKey: text('dedup_key'),
     parsed: jsonb('parsed'),
   },
