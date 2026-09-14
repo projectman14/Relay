@@ -5,6 +5,7 @@ import { DEFAULT_RETRY_POLICY, type RetryPolicy } from './retry-policy.js';
 import type { DeliverySnapshot } from './snapshot.js';
 import {
   claimDelivery,
+  createPendingDelivery,
   DEFAULT_LEASE_DURATION_MS,
   expireLease,
   pauseForCircuitOpen,
@@ -37,6 +38,26 @@ function inFlightSnapshot(overrides: Partial<DeliverySnapshot> = {}): DeliverySn
     ...overrides,
   };
 }
+
+describe('createPendingDelivery', () => {
+  it('produces the canonical initial state, immediately schedulable', () => {
+    const result = createPendingDelivery({ now: NOW });
+    expect(result).toEqual({
+      status: 'pending',
+      attemptCount: 0,
+      nextAttemptAt: NOW,
+      leaseExpiresAt: null,
+      leaseOwner: null,
+      completedAt: null,
+    });
+  });
+
+  it('can be claimed immediately', () => {
+    const created = createPendingDelivery({ now: NOW });
+    const claimed = claimDelivery(created, { now: NOW, leaseOwner: 'worker-1' });
+    expect(claimed.status).toBe('in_flight');
+  });
+});
 
 describe('claimDelivery: PENDING -> IN_FLIGHT', () => {
   it('claims a due pending delivery without consuming an attempt', () => {

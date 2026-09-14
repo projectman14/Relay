@@ -2,21 +2,23 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-import { closeDb, createDb, type RelayDbHandle } from './client.js';
+import type { RelayDbHandle } from './client.js';
 import { attempts, deliveries, destinations, events, projects, sources } from './schema.js';
+import { createIsolatedTestDb } from './test-support.js';
 
 /**
  * Real-PostgreSQL integration tests for the schema/migrations foundation
  * (docs/07-TESTING.md "Database integration tests"). Requires DATABASE_URL
- * to point at a reachable, disposable PostgreSQL instance — e.g. via
- * `docker compose up -d` locally (see docs/12-DEVELOPMENT.md) or the CI
- * Postgres service.
+ * to point at a reachable PostgreSQL server — e.g. via `docker compose up
+ * -d` locally (see docs/12-DEVELOPMENT.md) or the CI Postgres service; the
+ * server just needs CREATEDB privilege for the connecting role, since this
+ * file runs in its own throwaway database (see `test-support.ts`) rather
+ * than reusing `DATABASE_URL`'s database directly — that keeps it safe to
+ * run concurrently with other DB test files.
  *
- * Each test run drops and recreates the `public` schema, then applies the
- * real migrations from `./migrations` — this both proves "migration
- * applies to a clean database" and gives every run a clean starting point.
+ * Migrating into a freshly created database also proves "migration
+ * applies to a clean database".
  */
-const DATABASE_URL = process.env.DATABASE_URL ?? 'postgres://relay:relay@localhost:5432/relay';
 
 /** Not a real ULID algorithm — just a valid-shaped 26-char test fixture ID. */
 function fakeUlid(): string {
@@ -30,21 +32,15 @@ function fakeUlid(): string {
 }
 
 let handle: RelayDbHandle;
+let teardown: () => Promise<void>;
 
 beforeAll(async () => {
-  handle = createDb({ url: DATABASE_URL });
-  // Also drop the `drizzle` schema — that's where the migrator's own
-  // tracking table (`__drizzle_migrations`) lives. Without this, the
-  // migrator sees migrations already recorded as applied and skips
-  // re-running them even though `public` was just wiped.
-  await handle.pool.query(
-    'DROP SCHEMA IF EXISTS drizzle CASCADE; DROP SCHEMA public CASCADE; CREATE SCHEMA public;',
-  );
+  ({ handle, teardown } = await createIsolatedTestDb('schema'));
   await migrate(handle.db, { migrationsFolder: './migrations' });
 }, 30_000);
 
 afterAll(async () => {
-  await closeDb(handle);
+  await teardown();
 });
 
 beforeEach(async () => {

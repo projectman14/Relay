@@ -3,11 +3,14 @@ import type { RelayDbHandle } from '@relay/db';
 import { pingDb } from '@relay/db';
 import type { Redis } from '@relay/redis';
 import { pingRedis } from '@relay/redis';
-import Fastify from 'fastify';
+import Fastify, { type FastifyError } from 'fastify';
 import { randomUUID } from 'node:crypto';
 
 import type { Env } from './env.js';
+import { errorEnvelope } from './http-errors.js';
+import { ingestionPlugin } from './ingestion/route.js';
 import { createLogger } from './logger.js';
+import { createIngestMetrics } from './metrics.js';
 
 export interface AppDependencies {
   env: Env;
@@ -16,9 +19,10 @@ export interface AppDependencies {
 }
 
 /**
- * Builds the Fastify instance. Only infrastructure endpoints (`/healthz`,
- * `/readyz`) are wired up here — business routes (ingestion, management
- * API) are a follow-up feature. See docs/05-API.md.
+ * Builds the Fastify instance: infrastructure endpoints (`/healthz`,
+ * `/readyz`, `/metrics`) plus webhook ingestion (`POST /in/:sourceId`).
+ * The rest of the management API is a follow-up feature. See
+ * docs/05-API.md.
  *
  * Return type is inferred rather than annotated as `FastifyInstance`: the
  * custom Pino `loggerInstance` narrows the instance's logger type beyond
@@ -30,11 +34,24 @@ export async function buildApp(deps: AppDependencies) {
   const app = Fastify({
     loggerInstance: createLogger(env),
     genReqId: () => randomUUID(),
-    bodyLimit: 1024 * 1024, // 1 MiB default; ingestion route will set an explicit,
-    // provider-appropriate limit when it is implemented (see docs/06-SECURITY.md).
+    bodyLimit: env.INGEST_MAX_BODY_BYTES,
   });
 
   await app.register(sensible);
+
+  // Uncaught errors (framework errors, unexpected exceptions not already
+  // handled by a route) never leak internals to the caller — see
+  // docs/05-API.md "Conventions": "Never expose SQL errors, stack traces,
+  // credentials, or internal topology."
+  app.setErrorHandler((error: FastifyError, request, reply) => {
+    request.log.error({ err: error }, 'unhandled request error');
+    const statusCode = error.statusCode ?? 500;
+    reply
+      .code(statusCode)
+      .send(errorEnvelope(error.code ?? 'INTERNAL_ERROR', 'request failed', request.id));
+  });
+
+  const metrics = createIngestMetrics();
 
   app.get('/healthz', () => {
     return { status: 'ok' };
@@ -57,6 +74,20 @@ export async function buildApp(deps: AppDependencies) {
     }
     return body;
   });
+
+  app.get('/metrics', async (_request, reply) => {
+    reply.header('content-type', metrics.registry.contentType);
+    return metrics.registry.metrics();
+  });
+
+  await app.register(
+    ingestionPlugin({
+      db: db.db,
+      encryptionKey: env.ENCRYPTION_KEY,
+      maxBodyBytes: env.INGEST_MAX_BODY_BYTES,
+      metrics,
+    }),
+  );
 
   return app;
 }

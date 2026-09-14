@@ -11,6 +11,7 @@ const testEnv: Env = {
   DATABASE_URL: 'postgres://relay:relay@localhost:5432/relay',
   REDIS_URL: 'redis://localhost:6379',
   ENCRYPTION_KEY: 'test-key',
+  INGEST_MAX_BODY_BYTES: 1024 * 1024,
 };
 
 describe('GET /healthz', () => {

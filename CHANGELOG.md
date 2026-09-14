@@ -65,6 +65,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nullable dedup keys, delivery state constraints, attempt/delivery
   referencing, replay lineage, documented indexes). CI now runs a
   PostgreSQL 16 service so these run on every push/PR.
+- Durable webhook ingestion: `POST /in/:sourceId` (docs/05-API.md
+  "Ingestion"). Captures the raw request body as `Buffer` via a
+  route-scoped Fastify content-type parser (never parses-then-reconstructs
+  JSON), verifies the signature when the source has one configured
+  (`packages/verify`'s new generic HMAC-SHA256 scheme — see Security
+  below), determines the `Idempotency-Key` header as the dedup key when
+  present, and atomically persists the event plus one `pending` delivery
+  per currently-configured active destination in a single PostgreSQL
+  transaction (`@relay/db`'s new `ingestEvent`) before acknowledging.
+  Deduplication is race-safe via `INSERT ... ON CONFLICT DO NOTHING`
+  against the existing partial unique index, not an application-level
+  check. Redis is never consulted on this path. Success responses are
+  `201` (new event) or `200` (duplicate), matching docs/05-API.md's HTTP
+  status guidance; rejections use `404` (unknown/expired source), `401`
+  (invalid/missing signature), `413` (oversized payload, enforced by
+  Fastify while reading — never buffered unbounded), or `500`
+  (persistence failure or an unimplemented provider verifier), always in
+  the documented `{"error": {code, message, requestId}}` envelope.
+- Prometheus metrics at `GET /metrics`
+  (`relay_ingest_requests_total`, `relay_ingest_errors_total`,
+  `relay_ingest_duration_seconds`, `relay_ingest_payload_bytes` — exact
+  names and label set from docs/08-OBSERVABILITY.md "Metrics" > "Ingest"),
+  via `prom-client`.
+- `@relay/db`: `findSourceById`/`isSourceExpired`,
+  `listActiveDestinationsForSource`, and the transactional `ingestEvent`
+  query, plus a `createIsolatedTestDb` test helper (exported via a
+  `@relay/db/test-support` subpath) that gives each DB-integration test
+  file its own throwaway database, so files migrating into `public`/
+  `drizzle` schemas no longer race when Vitest runs them in parallel.
+- `@relay/core`: `generateUlid` (pure, time- and RNG-injectable ULID
+  generation for `events.id`) and `createPendingDelivery` (the canonical
+  initial `DeliverySnapshot` for a freshly created delivery).
+- 23 new real-PostgreSQL/real-Fastify integration tests for ingestion
+  (happy path, multiple/zero destinations, dedup incl. a concurrent
+  race-safety test, signature verification, raw-body byte-for-byte
+  fidelity, oversized payload rejection, and a forced persistence
+  failure proving no partial event/delivery graph and no false success)
+  across `packages/db/src/queries/ingest.test.ts` and
+  `apps/api/src/ingestion/ingest.integration.test.ts`.
+
+### Security
+
+- Raw-body HMAC-SHA256 signature verification for webhook ingestion
+  (`packages/verify`'s `generic` provider — see Architecture below),
+  operating on the exact raw bytes (ADR-006), with a timing-safe
+  comparison. An invalid or missing signature (when one is configured)
+  rejects the request entirely — no event or delivery row is created.
+- Application-layer encryption (AES-256-GCM, key derived from the
+  existing `ENCRYPTION_KEY`) for source signing secrets at rest
+  (`apps/api/src/secrets.ts`), per docs/06-SECURITY.md "Secret
+  management". Secrets are decrypted only transiently, in memory, to
+  verify one request.
+- Ingestion payloads are bounded by `INGEST_MAX_BODY_BYTES` (new env var,
+  default 1 MiB) and rejected by Fastify while still reading the request
+  stream — never buffered unbounded before the limit is enforced.
 
 ### Architecture
 
@@ -114,3 +169,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   expiry reschedules immediately (`next_attempt_at = now`) since a crash
   warrants no backoff. None of these change a documented decision — they
   fill in cases the architecture doesn't cover.
+- Introduced a `generic` HMAC-SHA256 signature scheme
+  (`X-Relay-Signature: sha256=<hex>`) in `packages/verify`. No
+  named-provider scheme (Stripe, GitHub, etc.) exists anywhere in the
+  project yet, so this isn't a documented decision being changed — it's
+  new, provisional convention needed to make "a source with signature
+  verification configured" concretely implementable and testable in this
+  PR. `getVerifierForProvider` returns `null` for any other provider
+  value, and ingestion treats a configured-but-unimplemented provider as a
+  fail-closed `500`, not a silent skip.
+- Resolved the previously-flagged open design item "dedup-key
+  derivation" for the `generic` provider: the `Idempotency-Key` HTTP
+  header, when present, is the dedup key; absent, the event has none and
+  is independently processable. Documented in
+  `apps/api/src/ingestion/dedup-key.ts` as provisional — a future
+  provider-specific strategy (e.g. reading a parsed body field) isn't
+  precluded.
+- `sources.signing_secret_ciphertext` and `events.signature_valid`
+  became nullable (new migration `0001`): docs/03-DATA-MODEL.md didn't
+  state nullability for either, and the original schema PR made both
+  `NOT NULL` without accounting for "a source with no verification
+  configured" — a case this PR's ingestion flow needs to represent.
+  `signature_valid` is `true` (verified) or `null` (not applicable);
+  `false` is never actually persisted under the current design, since an
+  invalid signature rejects the request before any event row is created
+  — the column allows it only defensively.
+- Resolved a header-persistence ambiguity: ingestion stores the complete
+  raw request headers as received (needed for signature-verification
+  fidelity, audit, and future downstream-delivery forwarding), but never
+  writes header values to structured logs (only counts/sizes) —
+  reconciling docs/06-SECURITY.md's "Default logs do not contain ...
+  Authorization ... Cookie" (a logging rule) with "Inspection APIs should
+  redact configured sensitive headers" (implying storage keeps the
+  originals for a later read-time redaction layer, not yet built). A
+  configurable redact-at-rest policy remains an open item, not decided
+  here.

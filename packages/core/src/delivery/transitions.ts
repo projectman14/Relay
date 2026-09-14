@@ -21,6 +21,25 @@ import type { DeliverySnapshot } from './snapshot.js';
 export const DEFAULT_LEASE_DURATION_MS = 30_000;
 
 /**
+ * The initial state of a freshly created delivery (one event × destination
+ * pair), per docs/02-ARCHITECTURE.md "Ingest path": the event and its
+ * intended deliveries are created together, and the delivery state diagram
+ * (docs/04-DELIVERY-ENGINE.md) starts every delivery at PENDING. It is
+ * immediately schedulable (`nextAttemptAt = now`) — nothing about creation
+ * itself warrants a delay.
+ */
+export function createPendingDelivery(input: { now: Date }): DeliverySnapshot {
+  return {
+    status: 'pending',
+    attemptCount: 0,
+    nextAttemptAt: input.now,
+    leaseExpiresAt: null,
+    leaseOwner: null,
+    completedAt: null,
+  };
+}
+
+/**
  * PENDING → IN_FLIGHT: the durable lease acquisition described in
  * docs/04-DELIVERY-ENGINE.md "Authoritative claim".
  *

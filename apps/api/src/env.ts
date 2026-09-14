@@ -14,6 +14,14 @@ const envSchema = z.object({
   ENCRYPTION_KEY: z
     .string()
     .min(1, 'ENCRYPTION_KEY is required to protect persisted secrets at rest'),
+  /** docs/06-SECURITY.md "Oversized payload": bounded request body, reject
+   * while reading. No specific byte count is documented; 1 MiB is a
+   * reasonable default for typical provider webhook payloads. */
+  INGEST_MAX_BODY_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(1024 * 1024),
 });
 
 export type Env = z.infer<typeof envSchema>;
