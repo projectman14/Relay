@@ -21,7 +21,9 @@
     "format:check": "prettier --check .",
     "clean": "turbo run clean && rm -rf node_modules",
     "db:generate": "pnpm --filter @relay/db db:generate",
-    "db:migrate": "pnpm --filter @relay/db db:migrate"
+    "db:migrate": "pnpm --filter @relay/db db:migrate",
+    "db:status": "pnpm --filter @relay/db db:status",
+    "db:reset": "pnpm --filter @relay/db db:reset"
   },
   "devDependencies": {
     "@eslint/js": "^9.18.0",

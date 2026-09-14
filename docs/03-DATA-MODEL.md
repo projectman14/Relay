@@ -57,6 +57,12 @@ Fields:
 - `disabled_at`
 - `created_at`
 
+`source_id` is nullable. Ownership of a destination follows `project_id`
+(see the ERD above — `PROJECT ||--o{ DESTINATION : owns`, with no
+SOURCE-DESTINATION edge); `source_id` is an optional routing/scoping field,
+not an ownership relationship. A destination without a `source_id` can
+receive deliveries from any source in the project.
+
 ## events
 
 Immutable provider input.

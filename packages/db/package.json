@@ -18,7 +18,9 @@
     "lint": "eslint .",
     "test": "vitest run --passWithNoTests",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "tsx src/migrate.ts"
+    "db:migrate": "tsx src/migrate.ts",
+    "db:status": "tsx src/status.ts",
+    "db:reset": "tsx src/reset.ts"
   },
   "dependencies": {
     "drizzle-orm": "^0.38.3",
