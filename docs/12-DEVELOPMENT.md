@@ -2,21 +2,80 @@
 
 ## Prerequisites
 
-- Node.js 22+
-- pnpm
-- Docker
+- Node.js 22+ (see `.nvmrc`)
+- pnpm 9+ (`corepack enable` will provision the pinned version automatically)
+- Docker (for local PostgreSQL/Redis and container builds)
 
 ## Repository conventions
 
-Applications live under `apps/`.
+Applications live under `apps/` (`api`, `worker`, `web`).
 
-Reusable domain/infrastructure packages live under `packages/`.
+Reusable domain/infrastructure packages live under `packages/` (`core`,
+`db`, `redis`, `verify`, `cli`).
 
 Documentation and architectural decisions live under `docs/`.
 
+## Getting started
+
+```bash
+git clone <repo>
+cd relay
+pnpm install
+cp .env.example .env
+docker compose up -d
+pnpm db:migrate   # applies migrations once packages/db has a schema
+pnpm dev          # runs apps/api and apps/worker in watch mode, and apps/web via Vite
+```
+
+`apps/api` serves `GET /healthz` and `GET /readyz` on `API_PORT` (default
+`8080`). `apps/web` serves on `5173` via Vite.
+
 ## Local infrastructure
 
-Use Docker Compose for PostgreSQL and Redis.
+PostgreSQL and Redis run via Docker Compose (`docker-compose.yml`), with
+persistent volumes and health checks. Development credentials in that file
+are for local use only — they are not production credentials.
+
+```bash
+docker compose up -d     # start PostgreSQL + Redis
+docker compose ps        # check health
+docker compose down      # stop (add -v to also remove volumes)
+```
+
+## Environment configuration
+
+All environment variables live in `.env` (gitignored), based on
+`.env.example`. `apps/api` and `apps/worker` validate their required
+variables at startup with Zod and fail fast on missing/invalid config —
+see `apps/api/src/env.ts` and `apps/worker/src/env.ts`.
+
+## Common commands
+
+Run from the repository root (Turborepo fans these out across the
+workspace):
+
+```bash
+pnpm install        # install all workspace dependencies
+pnpm build           # build all packages/apps
+pnpm typecheck       # project-references typecheck, no emit
+pnpm lint            # ESLint across the workspace
+pnpm test            # Vitest across the workspace
+pnpm format          # Prettier --write
+pnpm format:check    # Prettier --check (used in CI)
+```
+
+## Database migrations
+
+`packages/db` uses Drizzle ORM with `drizzle-kit` for migrations:
+
+```bash
+pnpm db:generate     # generate a migration from packages/db/src/schema.ts
+pnpm db:migrate      # apply pending migrations from packages/db/migrations
+```
+
+The Relay data model itself (see `docs/03-DATA-MODEL.md`) is implemented as
+a follow-up feature; the schema file currently only establishes the
+migration tooling's entry point.
 
 ## Code style
 

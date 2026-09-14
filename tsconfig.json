@@ -1,0 +1,12 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/core" },
+    { "path": "packages/db" },
+    { "path": "packages/redis" },
+    { "path": "packages/verify" },
+    { "path": "packages/cli" },
+    { "path": "apps/api" },
+    { "path": "apps/worker" }
+  ]
+}

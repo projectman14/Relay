@@ -1,0 +1,16 @@
+node_modules
+**/node_modules
+dist
+**/dist
+coverage
+**/coverage
+.turbo
+**/.turbo
+*.tsbuildinfo
+.git
+.env
+.env.*
+!.env.example
+.vscode
+.idea
+docs
