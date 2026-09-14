@@ -30,9 +30,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `packages/redis`: ioredis client with lazy connect, retry/backoff, and
   connect/disconnect/ping lifecycle helpers. Scheduling primitives and Lua
   scripts are not implemented yet.
-- `packages/core`, `packages/verify`, `packages/cli`: package scaffolding
-  with architecture-boundary documentation; domain logic is not implemented
-  yet.
+- `packages/verify`, `packages/cli`: package scaffolding with
+  architecture-boundary documentation; domain logic is not implemented yet.
+- `packages/core`: the delivery state machine — `claimDelivery`,
+  `expireLease`, `recordAttemptResult`, `pauseForCircuitOpen`,
+  `resumeFromPause` (docs/04-DELIVERY-ENGINE.md "State machine"), pure
+  HTTP result classification (`classifyDeliveryResult`), a configurable
+  retry policy with exponential backoff, jitter, and bounded `Retry-After`
+  handling (`nextRetryAt`, `parseRetryAfter`), and a pure destination
+  circuit-breaker state machine (`recordCircuitFailure`,
+  `recordCircuitSuccess`, `evaluateCircuitCooldown`). All pure functions —
+  no PostgreSQL/Redis/HTTP/worker dependencies; time and randomness are
+  passed in explicitly for deterministic testing. 120 unit tests covering
+  every documented state transition, invalid-transition rejection, HTTP
+  status classification, retry/backoff/jitter/Retry-After edge cases, lease
+  semantics (a worker crash is not a failed attempt), and the circuit
+  breaker lifecycle.
 - `docker-compose.yml` for local PostgreSQL 16 and Redis 7 with persistent
   volumes and health checks, using clearly-documented dev-only credentials.
 - Multi-stage, non-root `Dockerfile` with separate `api`, `worker`, and `web`
@@ -74,3 +87,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   inventing that policy; the table is partition-ready (time-ordered,
   bounded row size via a `response_body` size CHECK) but unpartitioned
   until a retention policy is documented, ideally via an ADR.
+- Centralized delivery transition and retry semantics in `packages/core`
+  (no `delivery.status = ...`-style mutation elsewhere): every state
+  change goes through a validated transition function that throws
+  `InvalidDeliveryTransition` on an invalid precondition. Claiming a
+  delivery and lease expiry never consume an attempt; only an actual
+  recorded HTTP execution result (`recordAttemptResult`) does — this is
+  what keeps a worker crash from being misrepresented as a failed
+  delivery attempt (ADR-003 at-least-once).
+- Implemented the destination circuit breaker's pure state transitions in
+  `packages/core` (CLOSED/OPEN/HALF_OPEN), since docs/04-DELIVERY-ENGINE.md
+  and ADR-005 describe the circuit breaker as one of a destination's
+  isolation controls without specifying which package owns the state
+  machine math. Failure/success *counting* and cross-worker coordination
+  are explicitly left to the Redis/worker layer (not yet implemented) —
+  these functions only decide transitions given counts/timestamps the
+  caller supplies.
+- A few retry/classification details are not explicit in
+  docs/04-DELIVERY-ENGINE.md and were resolved as reasoned defaults rather
+  than left ambiguous, documented in code comments: 1xx/3xx HTTP responses
+  classify as terminal (non-retryable), following the same "not explicitly
+  retryable → terminal" pattern the docs use for most 4xx; an explicit
+  `Retry-After` value overrides the computed backoff (rather than
+  combining the two) but is still clamped to `RetryPolicy.maxRetryAfterMs`;
+  that same bound is reused as the default `Retry-After` ceiling; lease
+  expiry reschedules immediately (`next_attempt_at = now`) since a crash
+  warrants no backoff. None of these change a documented decision — they
+  fill in cases the architecture doesn't cover.
