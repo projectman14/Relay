@@ -104,6 +104,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failure proving no partial event/delivery graph and no false success)
   across `packages/db/src/queries/ingest.test.ts` and
   `apps/api/src/ingestion/ingest.integration.test.ts`.
+- Redis-backed delivery scheduling and PostgreSQL reconciliation
+  (docs/04-DELIVERY-ENGINE.md "Scheduler"/"Reconciliation", ADR-002).
+  `@relay/redis` gained the `relay:scheduled` sorted-set API
+  (`scheduleDelivery`/`scheduleDeliveries`, `unscheduleDelivery`,
+  `claimReadyDeliveries` — an atomic Lua-based claim, see
+  `packages/redis/src/lua-scripts.ts` — and non-destructive
+  `peekReadyDeliveryIds`/`getReadyCount`/`getScheduledCount`/
+  `getOldestScheduledAt`). `@relay/db` gained
+  `findSchedulableDeliveries` (keyset-paginated over the existing
+  `deliveries_pending_schedulable_idx`, ADR-008) and
+  `findDeliveryStatuses`. `apps/worker` gained a `ReconciliationLoop`
+  that runs on a fixed interval (never a tight scan loop), each run
+  paging through due-and-pending PostgreSQL deliveries to sync them into
+  Redis and removing Redis entries whose PostgreSQL delivery is no
+  longer `pending`; backs off (capped exponential) after consecutive
+  failures and never overlaps a still-running pass with a new one.
+- `GET /metrics` on the worker process (`METRICS_PORT`, default 9091) —
+  a minimal `node:http` server, not Fastify, since the worker has no
+  other HTTP surface yet. Exposes `relay_scheduler_ready_deliveries` and
+  `relay_scheduler_lag_seconds` (exact names from
+  docs/08-OBSERVABILITY.md) plus `relay_reconciliation_*` counters/
+  histograms (runs, duration, batch size, synced/stale-removed counts —
+  see Architecture below for why these names aren't from docs/08
+  verbatim).
+- 41 new tests: 16 in `packages/redis` (ZSET scheduling, rescheduling,
+  ready-window lookups, ordering, unscheduling, and — critically — a
+  concurrent atomic-claim test proving 50 scheduled deliveries claimed
+  by 10 concurrent callers never overlap); 9 in `packages/db`
+  (`findSchedulableDeliveries` filtering/keyset pagination,
+  `findDeliveryStatuses`); 12 in `apps/worker`'s `reconcile.test.ts`
+  (sync pass, horizon filtering, stale-entry cleanup that never mutates
+  PostgreSQL, idempotent duplicate runs, multi-batch pagination, and
+  **the property test**: deleting all Redis scheduling data and
+  confirming reconciliation restores every pending delivery without
+  touching PostgreSQL) plus 5 in `reconciliation-loop.test.ts` (interval
+  cadence, overlap prevention, stop() semantics, failure backoff,
+  metrics).
 
 ### Security
 
@@ -204,3 +241,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   originals for a later read-time redaction layer, not yet built). A
   configurable redact-at-rest policy remains an open item, not decided
   here.
+- Established Redis as a recoverable scheduling/coordination layer with
+  PostgreSQL as the sole source of truth (ADR-001, ADR-002): nothing in
+  `packages/redis`'s scheduling API encodes delivery status, and every
+  Redis-returned candidate is explicitly documented as a coordination
+  hint, not an authoritative claim — the future delivery worker (next
+  PR) must still perform the conditional PostgreSQL `UPDATE ... WHERE
+  status = 'pending' ...` transition before treating a claimed ID as
+  owned (docs/04-DELIVERY-ENGINE.md "Authoritative claim").
+  `claimReadyDeliveries`' atomic ZRANGEBYSCORE+ZREM Lua script implements
+  exactly the "candidate selection/removal should be atomic" language
+  from ADR-002/docs/04, and removal (not a visibility-timeout bump) was
+  chosen deliberately to match that wording — recovery of a
+  claimed-but-never-processed delivery is reconciliation's job, not the
+  claim script's.
+- Reconciliation interval (30s), horizon (5min), and batch size (500)
+  are development defaults, not values the architecture mandates —
+  docs/04-DELIVERY-ENGINE.md requires a reconciler to exist but doesn't
+  specify these numbers. Documented in `apps/worker/src/env.ts`; the
+  invariant they protect (every pending delivery eventually becomes
+  schedulable) holds for any reasonable choice of these values.
+- `relay_reconciliation_*` metric names extend the established `relay_`
+  Prometheus naming convention rather than reusing anything from
+  docs/08-OBSERVABILITY.md's "Metrics" section verbatim — that doc has
+  no "Reconciliation" subsection. `relay_scheduler_claims_total` and the
+  lease-expiration/recovery counters it does name are intentionally NOT
+  registered yet: nothing in this PR runs a continuous claim loop (that
+  arrives with the delivery worker), and an always-zero counter would be
+  misleading instrumentation.
