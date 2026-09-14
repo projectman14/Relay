@@ -25,9 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   environment validation, logging, and graceful shutdown handling as the
   API. Delivery processing is not implemented yet.
 - `apps/web`: React + Vite placeholder app.
-- `packages/db`: Drizzle ORM + `pg` connection/pool lifecycle, drizzle-kit
-  migration tooling (`pnpm db:generate` / `pnpm db:migrate`), and an empty
-  migrations directory. The Relay data model itself is not implemented yet.
+- `packages/db`: Drizzle ORM + `pg` connection/pool lifecycle and drizzle-kit
+  migration tooling (`pnpm db:generate` / `pnpm db:migrate`).
 - `packages/redis`: ioredis client with lazy connect, retry/backoff, and
   connect/disconnect/ping lifecycle helpers. Scheduling primitives and Lua
   scripts are not implemented yet.
@@ -43,6 +42,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   encryption key for secrets at rest).
 - GitHub Actions CI workflow running install, format check, lint, typecheck,
   test, and build on push/PR.
+- Initial PostgreSQL schema and migration for the Relay data model
+  (`projects`, `sources`, `destinations`, `events`, `deliveries`,
+  `attempts`), plus `pnpm db:status` (read-only migration status) and
+  `pnpm db:reset` (local-dev-only schema reset, refuses to run when
+  `NODE_ENV=production`).
+- Real-PostgreSQL integration test suite for the schema (migrations apply
+  to a clean database, foreign keys, the dedup unique constraint incl.
+  nullable dedup keys, delivery state constraints, attempt/delivery
+  referencing, replay lineage, documented indexes). CI now runs a
+  PostgreSQL 16 service so these run on every push/PR.
 
 ### Architecture
 
@@ -50,3 +59,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the migration/query-builder tooling for `packages/db`, since the
   architecture docs specify PostgreSQL schema/migrations ownership for that
   package without naming a specific tool.
+- Implemented the documented project/source/event/destination/delivery/attempt
+  persistence model (docs/03-DATA-MODEL.md), enforcing only structural,
+  database-owned invariants (NOT NULL, foreign keys, CHECK constraints on
+  shape/ranges, uniqueness) — the delivery state machine itself stays in
+  application/domain code, per docs/04-DELIVERY-ENGINE.md.
+- Clarified in docs/03-DATA-MODEL.md that `destinations.source_id` is a
+  nullable, optional routing/scoping field, not an ownership relationship —
+  ownership follows `project_id`, matching the documented ERD, which shows
+  no SOURCE-DESTINATION edge.
+- Attempts are not yet partitioned: docs/03-DATA-MODEL.md notes attempts
+  should be "designed for time partitioning," but no retention/interval
+  policy is documented. Implementing native partitioning now would mean
+  inventing that policy; the table is partition-ready (time-ordered,
+  bounded row size via a `response_body` size CHECK) but unpartitioned
+  until a retention policy is documented, ideally via an ADR.

@@ -1,9 +1,11 @@
 /**
  * @relay/db — PostgreSQL schema, migrations, transactions, and queries.
  *
- * Domain query modules (events, deliveries, attempts, etc.) are a follow-up
- * feature; this package currently establishes connection lifecycle and
- * migration tooling only. See CLAUDE.md "Architecture boundaries".
+ * The schema (projects, sources, destinations, events, deliveries,
+ * attempts — docs/03-DATA-MODEL.md) and connection/migration tooling are
+ * implemented. Repository/query modules and transactional ingest logic are
+ * a follow-up feature — this package stays infrastructure, not business
+ * logic. See CLAUDE.md "Architecture boundaries".
  */
 
 export { closeDb, createDb, pingDb } from './client.js';

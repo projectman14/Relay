@@ -1,10 +1,9 @@
 import { defineConfig } from 'drizzle-kit';
 
 /**
- * Migration tooling configuration. The Relay data model (projects, sources,
- * destinations, events, deliveries, attempts — see docs/03-DATA-MODEL.md)
- * is implemented as a follow-up feature; `src/schema.ts` currently only
- * establishes where table definitions will live.
+ * Migration tooling configuration for the Relay data model (projects,
+ * sources, destinations, events, deliveries, attempts) defined in
+ * `src/schema.ts` — see docs/03-DATA-MODEL.md.
  */
 export default defineConfig({
   dialect: 'postgresql',

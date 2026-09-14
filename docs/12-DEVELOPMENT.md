@@ -23,7 +23,7 @@ cd relay
 pnpm install
 cp .env.example .env
 docker compose up -d
-pnpm db:migrate   # applies migrations once packages/db has a schema
+pnpm db:migrate   # applies the PostgreSQL schema migrations
 pnpm dev          # runs apps/api and apps/worker in watch mode, and apps/web via Vite
 ```
 
@@ -66,16 +66,26 @@ pnpm format:check    # Prettier --check (used in CI)
 
 ## Database migrations
 
-`packages/db` uses Drizzle ORM with `drizzle-kit` for migrations:
+`packages/db` uses Drizzle ORM with `drizzle-kit` for migrations. The
+schema (`packages/db/src/schema.ts`) implements the entities in
+`docs/03-DATA-MODEL.md`: `projects`, `sources`, `destinations`, `events`,
+`deliveries`, `attempts`.
 
 ```bash
 pnpm db:generate     # generate a migration from packages/db/src/schema.ts
 pnpm db:migrate      # apply pending migrations from packages/db/migrations
+pnpm db:status       # list applied/pending migrations (read-only)
+pnpm db:reset        # local dev only: drop + recreate schema, reapply migrations
 ```
 
-The Relay data model itself (see `docs/03-DATA-MODEL.md`) is implemented as
-a follow-up feature; the schema file currently only establishes the
-migration tooling's entry point.
+`db:reset` refuses to run when `NODE_ENV=production` — it is a development
+convenience, not a production repair tool (see `docs/11-OPERATIONS.md` "Data
+safety").
+
+Database integration tests (`packages/db/src/schema.integration.test.ts`)
+run against a real PostgreSQL instance via `DATABASE_URL`, so
+`docker compose up -d` (or an equivalent reachable PostgreSQL) must be
+running before `pnpm test`.
 
 ## Code style
 
