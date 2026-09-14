@@ -1,6 +1,6 @@
-import { createRedisClient, disconnectRedis, type Redis } from '@relay/redis';
+import type { Redis } from '@relay/redis';
 import { pino } from 'pino';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createSchedulerMetrics } from '../metrics.js';
 import type { ReconcileDependencies, ReconcileResult } from './reconcile.js';
@@ -9,31 +9,32 @@ import { ReconciliationLoop, type ReconciliationLoopOptions } from './reconcilia
 /**
  * Timing/control-flow tests for the loop wrapper — overlap prevention and
  * failure backoff — using an injected fake `reconcileFn` rather than real
- * PostgreSQL, so these stay fast and deterministic. `reconcileOnce`'s own
- * behavior is covered by `reconcile.test.ts` against real infrastructure.
- * Gauge refresh still uses a real (empty) Redis instance.
+ * PostgreSQL, so these stay fast. `reconcileOnce`'s own behavior is covered
+ * by `reconcile.test.ts` against real infrastructure.
+ *
+ * Uses Vitest's fake timers (`vi.advanceTimersByTimeAsync`) rather than
+ * real wall-clock `setTimeout` waits: real-time assertions on short
+ * millisecond windows are flaky under CI runners, whose scheduling is far
+ * noisier than a local machine (this suite failed intermittently in CI
+ * for exactly that reason before this change).
+ *
+ * The Redis dependency is a lightweight in-memory stub, not a real
+ * connection: mixing fake timers with genuine socket I/O is itself
+ * unreliable (real network callbacks don't advance with
+ * `vi.advanceTimersByTimeAsync`, since it only governs `setTimeout`/
+ * `Date`/etc., not libuv's I/O phases) — and these tests only need to
+ * verify the loop's timing/control-flow, not gauge-refresh's actual
+ * Redis queries (which aren't exercised against real Redis anywhere in
+ * this repo either, being two one-line pass-throughs — see
+ * `packages/redis/src/scheduler.ts`'s `getReadyCount`/
+ * `getOldestScheduledAt`, covered directly there).
  */
-const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6379';
-
-function withLogicalDb(url: string, db: number): string {
-  const parsed = new URL(url);
-  parsed.pathname = `/${db}`;
-  return parsed.toString();
+function fakeRedis(): Redis {
+  return {
+    zcount: () => Promise.resolve(0),
+    zrange: () => Promise.resolve([]),
+  } as unknown as Redis;
 }
-
-let redis: Redis;
-
-beforeAll(() => {
-  redis = createRedisClient({ url: withLogicalDb(REDIS_URL, 2) });
-});
-
-afterAll(() => {
-  disconnectRedis(redis);
-});
-
-afterEach(async () => {
-  await redis.flushdb();
-});
 
 const okResult: ReconcileResult = {
   syncedCount: 0,
@@ -46,7 +47,7 @@ function makeLoop(
   reconcileFn: NonNullable<ReconciliationLoopOptions['reconcileFn']>,
   overrides: Partial<{ intervalMs: number; maxBackoffMs: number }> = {},
 ) {
-  const deps: ReconcileDependencies = { db: {} as never, redis };
+  const deps: ReconcileDependencies = { db: {} as never, redis: fakeRedis() };
   const logger = pino({ level: 'silent' });
   const metrics = createSchedulerMetrics();
   const loop = new ReconciliationLoop(deps, logger, metrics, {
@@ -60,9 +61,13 @@ function makeLoop(
   return { loop, metrics };
 }
 
-function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe('ReconciliationLoop', () => {
   it('runs reconcileFn on the configured interval', async () => {
@@ -70,7 +75,7 @@ describe('ReconciliationLoop', () => {
     const { loop } = makeLoop(reconcileFn, { intervalMs: 15 });
 
     loop.start();
-    await wait(70); // ~4 intervals
+    await vi.advanceTimersByTimeAsync(70); // ~4 intervals
     loop.stop();
 
     expect(reconcileFn.mock.calls.length).toBeGreaterThanOrEqual(3);
@@ -82,16 +87,16 @@ describe('ReconciliationLoop', () => {
     const reconcileFn = vi.fn().mockImplementation(async () => {
       concurrentRuns++;
       maxConcurrentRuns = Math.max(maxConcurrentRuns, concurrentRuns);
-      await wait(50); // much slower than the interval below
+      await new Promise((resolve) => setTimeout(resolve, 50)); // much slower than the interval below
       concurrentRuns--;
       return okResult;
     });
     const { loop } = makeLoop(reconcileFn, { intervalMs: 10 });
 
     loop.start();
-    await wait(120);
+    await vi.advanceTimersByTimeAsync(120);
     loop.stop();
-    await wait(60); // let any in-flight run finish
+    await vi.advanceTimersByTimeAsync(60); // let any in-flight run finish
 
     expect(maxConcurrentRuns).toBe(1);
   });
@@ -101,10 +106,10 @@ describe('ReconciliationLoop', () => {
     const { loop } = makeLoop(reconcileFn, { intervalMs: 10 });
 
     loop.start();
-    await wait(35);
+    await vi.advanceTimersByTimeAsync(35);
     loop.stop();
     const callsAtStop = reconcileFn.mock.calls.length;
-    await wait(50);
+    await vi.advanceTimersByTimeAsync(50);
 
     expect(reconcileFn.mock.calls.length).toBe(callsAtStop);
   });
@@ -121,7 +126,7 @@ describe('ReconciliationLoop', () => {
     const { loop } = makeLoop(reconcileFn, { intervalMs: 10, maxBackoffMs: 1000 });
 
     loop.start();
-    await wait(150);
+    await vi.advanceTimersByTimeAsync(150);
     loop.stop();
 
     expect(callTimestamps.length).toBeGreaterThanOrEqual(3);
@@ -139,7 +144,7 @@ describe('ReconciliationLoop', () => {
     const { loop, metrics } = makeLoop(reconcileFn, { intervalMs: 15 });
 
     loop.start();
-    await wait(60);
+    await vi.advanceTimersByTimeAsync(60);
     loop.stop();
 
     const runsTotal = await metrics.reconciliationRunsTotal.get();
