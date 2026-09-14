@@ -5,4 +5,49 @@
  * or network clients. See CLAUDE.md "Architecture boundaries".
  */
 
-export const RELAY_CORE_PACKAGE = '@relay/core';
+export {
+  CLOSED_CIRCUIT,
+  DEFAULT_CIRCUIT_BREAKER_POLICY,
+  evaluateCircuitCooldown,
+  recordCircuitFailure,
+  recordCircuitSuccess,
+} from './delivery/circuit-breaker.js';
+export type {
+  CircuitBreakerPolicy,
+  CircuitBreakerSnapshot,
+  CircuitState,
+} from './delivery/circuit-breaker.js';
+
+export { classifyDeliveryResult } from './delivery/classification.js';
+export type { DeliveryOutcome, DeliveryResult } from './delivery/classification.js';
+
+export {
+  InvalidCircuitTransition,
+  InvalidDeliveryTransition,
+  InvalidRetryPolicy,
+} from './delivery/errors.js';
+
+export { parseRetryAfter } from './delivery/retry-after.js';
+
+export {
+  applyJitter,
+  computeBackoffMs,
+  DEFAULT_RETRY_POLICY,
+  nextRetryAt,
+  validateRetryPolicy,
+} from './delivery/retry-policy.js';
+export type { NextRetryAtInput, RetryPolicy } from './delivery/retry-policy.js';
+
+export type { DeliverySnapshot } from './delivery/snapshot.js';
+
+export { isSchedulableStatus, isTerminalStatus } from './delivery/status.js';
+export type { DeliveryStatus } from './delivery/status.js';
+
+export {
+  claimDelivery,
+  DEFAULT_LEASE_DURATION_MS,
+  expireLease,
+  pauseForCircuitOpen,
+  recordAttemptResult,
+  resumeFromPause,
+} from './delivery/transitions.js';
