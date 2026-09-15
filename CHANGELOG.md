@@ -141,6 +141,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   touching PostgreSQL) plus 5 in `reconciliation-loop.test.ts` (interval
   cadence, overlap prevention, stop() semantics, failure backoff,
   metrics).
+- Authoritative PostgreSQL delivery claiming and worker lease lifecycle
+  (docs/04-DELIVERY-ENGINE.md "Authoritative claim", "Lease lifecycle",
+  "Crash recovery"). `@relay/db` gained three conditional-UPDATE queries
+  — `claimPendingDelivery` (`PENDING` + due → `IN_FLIGHT` + lease, exactly
+  the documented conditional UPDATE), `renewDeliveryLease` (extends an
+  owned lease; a different worker can never renew another's lease), and
+  `recoverExpiredLeases` (expired `IN_FLIGHT` → `PENDING`, lease cleared,
+  `attempt_count` untouched — a crash is not an HTTP failure) — plus a
+  new partial index (`deliveries_in_flight_lease_expiry_idx`, migration
+  `0003`) so the reaper never scans every in-flight row.
+- `apps/worker` gained the actual worker loop: `ClaimLoop` (Redis
+  candidate → PostgreSQL authoritative claim → hands successfully-claimed
+  deliveries to a pluggable execution placeholder — no outbound HTTP
+  yet), `LeaseRenewalLoop` (one per actively-claimed delivery, renews
+  independently of the main loop's cadence, stops immediately and
+  non-recoverably on a definitive renewal failure, retries transient
+  errors without surrendering ownership), and `LeaseReaperLoop`
+  (interval-based, bounded-batch expired-lease recovery, safe to run
+  from multiple worker processes concurrently via `FOR UPDATE SKIP
+  LOCKED`). Replaces the previous placeholder `Worker` class, which is
+  now superseded by real claim processing.
+- A stable-per-process, random worker identity (`generateWorkerId`) —
+  distinct across concurrently running worker processes, with no
+  host/system information embedded.
+- Prometheus metrics for the claim/lease layer: `relay_scheduler_claims_total`,
+  `relay_lease_expirations_total`, and `relay_lease_recoveries_total` are
+  now actually wired up (docs/08-OBSERVABILITY.md names, deliberately
+  left unregistered in the prior PR since nothing called the underlying
+  operations yet), plus `relay_worker_pg_claims_total{result}`,
+  `relay_worker_lease_renewals_total{result}`, `relay_worker_active_leases`,
+  and `relay_worker_loop_duration_seconds{loop}` extending the
+  established convention for what docs/08 doesn't name explicitly.
+- 82 new tests, nearly all against real PostgreSQL and/or real Redis: 21
+  in `packages/db/src/queries/leases.test.ts` (claim/not-due/wrong-state/
+  nonexistent, two concurrency tests — one delivery raced by 10 workers,
+  50 deliveries raced by 5 workers — renewal ownership, lease recovery
+  incl. a dedicated renewal-vs-recovery race test and concurrent-reaper
+  no-double-recovery test, and a full crash-recovery lifecycle test); 6
+  in `apps/worker/src/claim/claim-flow.integration.test.ts` (the real
+  Redis-candidate-to-PostgreSQL-claim flow together, stale candidates for
+  every non-claimable status, and the 50-delivery/5-worker concurrency
+  scenario run through the actual coordination path); 18 loop-level
+  control-flow tests (`lease-renewal-loop`, `claim-loop`,
+  `lease-reaper-loop`) using injected fakes and fake timers rather than
+  real I/O, following the pattern established for `reconciliation-loop.test.ts`.
 
 ### Security
 

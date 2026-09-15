@@ -264,6 +264,14 @@ export const deliveries = pgTable(
     // "destination + created_at" — destination delivery history
     // (docs/03-DATA-MODEL.md "Index strategy").
     index('deliveries_destination_created_at_idx').on(table.destinationId, table.createdAt),
+    // Expired-lease recovery (docs/04-DELIVERY-ENGINE.md "Lease
+    // lifecycle" / "Crash recovery"): the reaper's bounded batch query
+    // filters `status = 'in_flight' AND lease_expires_at <= now()`.
+    // Without this, that query would only have the primary key to work
+    // with and would scan every in_flight row on each reaper tick.
+    index('deliveries_in_flight_lease_expiry_idx')
+      .on(table.leaseExpiresAt)
+      .where(sql`${table.status} = 'in_flight'`),
   ],
 );
 

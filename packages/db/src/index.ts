@@ -33,3 +33,15 @@ export { ingestEvent } from './queries/ingest.js';
 
 export type { SourceRow } from './queries/sources.js';
 export { findSourceById, isSourceExpired } from './queries/sources.js';
+
+export type {
+  ClaimPendingDeliveryInput,
+  DeliveryRow,
+  RecoverExpiredLeasesInput,
+  RenewDeliveryLeaseInput,
+} from './queries/leases.js';
+export {
+  claimPendingDelivery,
+  recoverExpiredLeases,
+  renewDeliveryLease,
+} from './queries/leases.js';

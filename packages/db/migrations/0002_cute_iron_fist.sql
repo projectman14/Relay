@@ -1,0 +1,1 @@
+CREATE INDEX "deliveries_in_flight_lease_expiry_idx" ON "deliveries" USING btree ("lease_expires_at") WHERE "deliveries"."status" = 'in_flight';
