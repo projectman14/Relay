@@ -186,6 +186,93 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   control-flow tests (`lease-renewal-loop`, `claim-loop`,
   `lease-reaper-loop`) using injected fakes and fake timers rather than
   real I/O, following the pattern established for `reconciliation-loop.test.ts`.
+- Outbound HTTP delivery execution (docs/04-DELIVERY-ENGINE.md "Attempt
+  lifecycle", "Result classification", "Backoff", "Important crash
+  window"), replacing the no-op execution placeholder from PR #6 with a
+  real implementation: `apps/worker/src/execution/delivery-executor.ts`
+  orchestrates load-context → construct request → send with bounded
+  timeouts → classify (`@relay/core`, never duplicated) → atomically
+  commit attempt + delivery outcome, conditioned on continued lease
+  ownership → best-effort mirror a scheduled retry into Redis.
+  `apps/worker/src/execution/http-client.ts` is the pure HTTP transport
+  (Node's built-in `fetch`, no new dependency — see below);
+  `apps/worker/src/execution/header-filter.ts` builds the outbound
+  request headers.
+- `packages/db/src/queries/execution.ts`: `loadDeliveryExecutionContext`
+  (joins a claimed delivery to its event and destination) and
+  `recordAttemptOutcome` — the atomic commit at the center of this PR. It
+  inserts the `attempts` row unconditionally (the real HTTP outcome,
+  independent of lease ownership) and updates the delivery only if
+  `status = 'in_flight' AND lease_owner = :workerId` still holds at
+  commit time — PostgreSQL's conditional UPDATE, not an in-memory flag,
+  is what decides whether this worker's outcome is applied. See its doc
+  comment for the crash-window race this protects against and how the
+  new `attempts_delivery_attempt_number_unique` constraint (already
+  present in the schema) backstops it: two workers computing the same
+  "next" attempt number after a lease was lost and recovered mid-flight
+  can never both commit — the loser's whole transaction rolls back on a
+  unique-violation, which callers treat as a lost race, not a crash.
+- HTTP timeouts, redirects, and response capture, per docs/06-SECURITY.md
+  "Outbound request safety": two layered timeouts sharing one
+  `AbortController` (`HTTP_RESPONSE_TIMEOUT_MS`, bounding time to first
+  byte, and `HTTP_TOTAL_TIMEOUT_MS`, bounding the entire execution
+  including reading the body — Node's `fetch` has no lower-level raw
+  socket connect callback, so this is the closest honest two-phase split
+  achievable without adding an HTTP client dependency); `redirect:
+  'manual'` so Relay never follows a redirect (docs/06-SECURITY.md
+  "Redirects: disable by default initially") — a 3xx is classified
+  as-received (terminal, per `@relay/core`'s existing classification
+  rules, unchanged by this PR); response bodies bounded by
+  `HTTP_MAX_RESPONSE_BODY_BYTES` (default 64 KiB, matching the existing
+  `attempts.response_body` CHECK constraint), streamed and cancelled as
+  soon as the bound is hit rather than read-then-discarded, with
+  `response_body_truncated` set when applicable (the column already
+  existed, unused until now); `set-cookie` is never captured from
+  destination responses.
+- Outbound request construction strips hop-by-hop headers (RFC 7230
+  §6.1), `host`/`content-length` (recomputed), `authorization`/`cookie`
+  (inbound-only credentials), `x-relay-signature` (Relay's own inbound
+  verification header), and `x-forwarded-*`/`forwarded` (internal
+  routing metadata) from the original event's stored headers before
+  forwarding the rest; adds `x-relay-delivery-id`, `x-relay-event-id`,
+  and `x-relay-attempt` so a destination can correlate a delivery.
+  Outbound payload signing (docs/06-SECURITY.md "Outbound signing") is
+  explicitly deferred — that section already documents the header
+  name/algorithm as "an open implementation decision, not yet specified,"
+  and inventing one was out of scope for this PR.
+- Wired up the remaining docs/08-OBSERVABILITY.md "Delivery" metrics —
+  `relay_deliveries_total`, `relay_delivery_duration_seconds`,
+  `relay_delivery_attempts_total`, `relay_delivery_retries_total`,
+  `relay_delivery_failures_total` — plus two documented non-silent
+  extensions, `relay_delivery_timeouts_total{phase}` and
+  `relay_delivery_lease_lost_total`, following the `relay_worker_*`
+  convention established in PR #6. Bounded labels only — outcome/phase
+  enums, never delivery/event/worker IDs or destination URLs.
+- 117 new tests: 9 unit (`header-filter.test.ts`, outbound header
+  filtering); 10 unit against real local HTTP servers, no PostgreSQL/Redis
+  (`http-client.test.ts` — bounded body truncation without ever buffering
+  more than the configured maximum, redirect-not-followed, response- and
+  total-phase timeouts, hanging-endpoint bound, connection-refused
+  classification); 13 fully-injected unit (`delivery-executor.test.ts` —
+  classification wiring for every outcome including Retry-After
+  precedence and retry exhaustion, lease-lost handling, unique-violation
+  handled as a lost race not a crash, Redis-scheduling-failure
+  resilience); 8 real-PostgreSQL (`packages/db/src/queries/execution.test.ts`
+  — atomic commit on success/retry, delivery left untouched when the
+  lease is no longer owned including after reaper recovery, the stale
+  attempt-number race rejected by the unique constraint with the winner's
+  state intact, deterministic attempt numbering); 16 real
+  PostgreSQL+Redis+fake-HTTP-destination end-to-end
+  (`delivery-flow.integration.test.ts` — covers every scenario the task
+  specified: 2xx/4xx/5xx/429-with-Retry-After/timeout/network-failure/
+  retry-exhaustion outcomes, attempt row + attempt_count correctness,
+  lease cleared in every outcome, a Redis scheduling failure left
+  DB-recoverable and then repaired by reconciliation, the full
+  at-least-once crash-then-reattempt lifecycle with the destination
+  actually hit twice, the lease-lost-mid-execution race proving a stale
+  worker cannot overwrite a newly-claimed delivery's outcome, bounded
+  response body, a hanging endpoint not blocking the worker, redirects
+  not followed, and inbound headers not blindly forwarded).
 
 ### Security
 
@@ -204,6 +291,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stream — never buffered unbounded before the limit is enforced.
 
 ### Architecture
+
+- Outbound HTTP delivery uses Node's built-in `fetch` (undici) rather
+  than adding an HTTP client dependency — `AbortController` plus Node
+  22's ambient `@types/node` fetch typings already cover bounded
+  timeouts, manual redirect handling, and streamed/bounded response
+  reading, so nothing the existing stack couldn't do (CLAUDE.md
+  "Implementation discipline"). The atomic attempt-commit
+  (`recordAttemptOutcome`) intentionally does not go through
+  `@relay/core`'s `recordAttemptResult` for its database write — the same
+  reasoning `leases.ts` documented for claim/renew/recover applies
+  unchanged: `@relay/core` computes the new state (pure, reused as-is),
+  but persisting it is a single conditional UPDATE, not a
+  read-then-write, to avoid reintroducing the race window that pattern
+  exists to close.
 
 - Selected Drizzle ORM (not Prisma, per `CLAUDE.md`) with `drizzle-kit` as
   the migration/query-builder tooling for `packages/db`, since the

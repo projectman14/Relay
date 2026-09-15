@@ -3,6 +3,7 @@ import { connectRedis, createRedisClient, disconnectRedis } from '@relay/redis';
 
 import { ClaimLoop } from './claim/claim-loop.js';
 import { loadEnv } from './env.js';
+import { createDeliveryExecutor } from './execution/delivery-executor.js';
 import { createLogger } from './logger.js';
 import { createSchedulerMetrics } from './metrics.js';
 import { startMetricsServer, stopMetricsServer } from './metrics-server.js';
@@ -42,17 +43,25 @@ async function main(): Promise<void> {
   leaseReaperLoop.start();
   logger.info({ intervalMs: env.LEASE_REAPER_INTERVAL_MS }, 'lease reaper started');
 
+  const executeDelivery = createDeliveryExecutor({ db: dbHandle.db, redis }, logger, metrics, {
+    workerId,
+    responseTimeoutMs: env.HTTP_RESPONSE_TIMEOUT_MS,
+    totalTimeoutMs: env.HTTP_TOTAL_TIMEOUT_MS,
+    maxResponseBodyBytes: env.HTTP_MAX_RESPONSE_BODY_BYTES,
+  });
+
   const claimLoop = new ClaimLoop({ db: dbHandle.db, redis }, logger, metrics, {
     workerId,
     intervalMs: env.CLAIM_INTERVAL_MS,
     batchSize: env.CLAIM_BATCH_SIZE,
     leaseDurationMs: env.LEASE_DURATION_MS,
     renewalIntervalMs: env.LEASE_RENEWAL_INTERVAL_MS,
+    execute: executeDelivery,
   });
   claimLoop.start();
   logger.info(
     { workerId, intervalMs: env.CLAIM_INTERVAL_MS, leaseDurationMs: env.LEASE_DURATION_MS },
-    'claim loop started (execution layer not implemented yet)',
+    'claim loop started',
   );
 
   let shuttingDown = false;

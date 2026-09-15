@@ -197,7 +197,7 @@ export class ClaimLoop {
     this.#metrics.workerActiveLeases.set(this.#activeLeases.size);
 
     try {
-      await this.#options.execute(deliveryId, { renew: () => renewalLoop.renewNow() });
+      await this.#options.execute(claimed, { renew: () => renewalLoop.renewNow() });
     } catch (error) {
       this.#logger.error(
         { err: error, deliveryId },

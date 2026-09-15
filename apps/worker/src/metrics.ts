@@ -24,8 +24,20 @@
  * same non-silent-extension pattern as `relay_reconciliation_*` from the
  * prior PR.
  *
+ * This PR adds the outbound HTTP delivery layer and wires up the
+ * remaining docs/08-OBSERVABILITY.md "Delivery" names —
+ * `relay_deliveries_total`, `relay_delivery_duration_seconds`,
+ * `relay_delivery_attempts_total`, `relay_delivery_retries_total`,
+ * `relay_delivery_failures_total` — plus two documented non-silent
+ * extensions for things docs/08 doesn't name (`relay_delivery_timeouts_total`,
+ * `relay_delivery_lease_lost_total`), same convention as `relay_worker_*`.
+ * See `execution/delivery-executor.ts` for exactly what increments each.
+ *
  * Bounded labels only (docs/08-OBSERVABILITY.md "Metric cardinality") —
- * never delivery ID, event ID, or worker ID.
+ * never delivery ID, event ID, worker ID, or destination URL. Delivery
+ * outcome (`success` / `retryable_failure` / `terminal_failure`) is a
+ * fixed 3-value label, the same bounded-enum pattern already used by
+ * `workerClaimsTotal`/`workerLeaseRenewalsTotal`.
  */
 
 import { Counter, Gauge, Histogram, Registry } from 'prom-client';
@@ -46,6 +58,13 @@ export interface SchedulerMetrics {
   workerLeaseRenewalsTotal: Counter<'result'>;
   workerActiveLeases: Gauge;
   workerLoopDurationSeconds: Histogram<'loop'>;
+  deliveriesTotal: Counter<'outcome'>;
+  deliveryDurationSeconds: Histogram<'outcome'>;
+  deliveryAttemptsTotal: Counter;
+  deliveryRetriesTotal: Counter;
+  deliveryFailuresTotal: Counter<'reason'>;
+  deliveryTimeoutsTotal: Counter<'phase'>;
+  deliveryLeaseLostTotal: Counter;
 }
 
 export function createSchedulerMetrics(registry: Registry = new Registry()): SchedulerMetrics {
@@ -139,6 +158,53 @@ export function createSchedulerMetrics(registry: Registry = new Registry()): Sch
     registers: [registry],
   });
 
+  const deliveriesTotal = new Counter({
+    name: 'relay_deliveries_total',
+    help: 'Total deliveries that reached a terminal outcome, by outcome.',
+    labelNames: ['outcome'] as const, // 'succeeded' | 'failed' | 'dead'
+    registers: [registry],
+  });
+
+  const deliveryDurationSeconds = new Histogram({
+    name: 'relay_delivery_duration_seconds',
+    help: 'Duration in seconds of one outbound HTTP delivery attempt, by classified outcome.',
+    labelNames: ['outcome'] as const, // 'success' | 'retryable_failure' | 'terminal_failure'
+    buckets: [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 25],
+    registers: [registry],
+  });
+
+  const deliveryAttemptsTotal = new Counter({
+    name: 'relay_delivery_attempts_total',
+    help: 'Total outbound HTTP delivery attempts actually executed.',
+    registers: [registry],
+  });
+
+  const deliveryRetriesTotal = new Counter({
+    name: 'relay_delivery_retries_total',
+    help: 'Total attempts classified as a retryable failure and rescheduled.',
+    registers: [registry],
+  });
+
+  const deliveryFailuresTotal = new Counter({
+    name: 'relay_delivery_failures_total',
+    help: 'Total attempts classified as a failure, by reason.',
+    labelNames: ['reason'] as const, // 'terminal' | 'exhausted'
+    registers: [registry],
+  });
+
+  const deliveryTimeoutsTotal = new Counter({
+    name: 'relay_delivery_timeouts_total',
+    help: 'Total outbound HTTP attempts that timed out, by phase.',
+    labelNames: ['phase'] as const, // 'response' | 'total'
+    registers: [registry],
+  });
+
+  const deliveryLeaseLostTotal = new Counter({
+    name: 'relay_delivery_lease_lost_total',
+    help: 'Total completed HTTP attempts whose delivery outcome could not be committed because the lease was no longer owned.',
+    registers: [registry],
+  });
+
   return {
     registry,
     readyDeliveries,
@@ -155,5 +221,12 @@ export function createSchedulerMetrics(registry: Registry = new Registry()): Sch
     workerLeaseRenewalsTotal,
     workerActiveLeases,
     workerLoopDurationSeconds,
+    deliveriesTotal,
+    deliveryDurationSeconds,
+    deliveryAttemptsTotal,
+    deliveryRetriesTotal,
+    deliveryFailuresTotal,
+    deliveryTimeoutsTotal,
+    deliveryLeaseLostTotal,
   };
 }
