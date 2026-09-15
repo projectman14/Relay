@@ -53,6 +53,19 @@ or URL in any label:
   bounded 4-value enum)
 - `relay_destination_admission_latency_seconds`
 
+### DLQ / Replay
+Implemented, documented non-silent extensions (docs/08-OBSERVABILITY.md
+doesn't yet name these), bounded labels only — never delivery/event ID:
+- `relay_dlq_entries_total` — total DLQ entries served across all
+  `GET /api/v1/dlq` responses (a running total, not a live gauge of
+  current DLQ size).
+- `relay_delivery_replays_total` (label: `outcome` = `created` |
+  `idempotent`) — successful replay calls.
+- `relay_delivery_replay_failures_total` (label: `reason` =
+  `redis_schedule_failed` | `internal_error`) — genuine failures, not
+  business rejections (ineligible/not-found are not counted here — see
+  the `409`/`404` responses themselves).
+
 ### WebSocket
 - active connections;
 - broadcast batches;

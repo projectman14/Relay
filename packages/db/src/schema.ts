@@ -30,6 +30,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   smallint,
   text,
   timestamp,
@@ -62,6 +63,45 @@ export const projects = pgTable('projects', {
   name: text('name').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * Management API credential — docs/06-SECURITY.md "Authentication":
+ * "Management API keys should be: high entropy; stored hashed when
+ * possible; shown only at creation time; scoped where authorization
+ * requires it." This is the minimal primitive the management API
+ * (docs/05-API.md) needs to authenticate a bearer credential and derive
+ * its owning project; key issuance/rotation/revocation endpoints are a
+ * separate, not-yet-built management surface — this table only supports
+ * lookup, not lifecycle management yet.
+ *
+ * `keyHash` is `sha256(rawKey)` hex — the raw key is itself a
+ * high-entropy random token (not a low-entropy secret an attacker could
+ * feasibly brute-force offline even from the hash), so a fast
+ * deterministic hash is appropriate here (unlike a user password, which
+ * would need a slow KDF). The raw key is never persisted.
+ * `keyPrefix` (a short, non-secret slice of the raw key) lets an operator
+ * identify a key in logs/UI without ever storing or displaying the full
+ * secret again after creation.
+ */
+export const apiKeys = pgTable(
+  'api_keys',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    name: text('name').notNull(),
+    keyHash: text('key_hash').notNull(),
+    keyPrefix: text('key_prefix').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex('api_keys_key_hash_unique').on(table.keyHash),
+    index('api_keys_project_id_idx').on(table.projectId),
+  ],
+);
 
 /**
  * Inbound provider endpoint/configuration. See docs/03-DATA-MODEL.md
@@ -272,6 +312,17 @@ export const deliveries = pgTable(
     index('deliveries_in_flight_lease_expiry_idx')
       .on(table.leaseExpiresAt)
       .where(sql`${table.status} = 'in_flight'`),
+    // DLQ listing (docs/04-DELIVERY-ENGINE.md "Dead letter queue"): the
+    // operator DLQ view pages through `status = 'dead'` ordered by
+    // `(created_at, id)` DESC. Without this, that query would only have
+    // the primary key to work with and would scan every dead row on each
+    // page. A destination-scoped DLQ query instead reuses the existing
+    // `deliveries_destination_created_at_idx` (destinationId, createdAt)
+    // — narrowing by destination first is already selective enough that
+    // a second, destination-scoped partial index isn't justified.
+    index('deliveries_dead_created_at_idx')
+      .on(table.createdAt, table.id)
+      .where(sql`${table.status} = 'dead'`),
   ],
 );
 
@@ -333,4 +384,42 @@ export const attempts = pgTable(
       table.attemptNumber,
     ),
   ],
+);
+
+/**
+ * Durable idempotency record for `POST /api/v1/deliveries/:id/replay`
+ * (docs/05-API.md "Replay": "Require Idempotency-Key for replay mutation
+ * requests"). Deliberately NOT an in-memory map — this must work across
+ * multiple API instances and survive a process restart.
+ *
+ * The composite primary key `(original_delivery_id, idempotency_key)` is
+ * the entire mechanism: creating a replay is a single `INSERT ... ON
+ * CONFLICT (original_delivery_id, idempotency_key) DO NOTHING` inside the
+ * same transaction that creates the new delivery row (see
+ * `packages/db/src/queries/replay.ts`). A conflict means this exact
+ * (delivery, key) pair was already replayed — the caller rolls back its
+ * own new-delivery insert (no orphan row) and returns the winning row's
+ * `replay_delivery_id` instead, making the endpoint idempotent under
+ * concurrent/duplicate requests without ever doing a
+ * read-then-write. `project_id` is stored for defense-in-depth
+ * (idempotency lookups stay scoped to the authenticated project, same as
+ * every other query here), not as the source of ownership truth — that
+ * remains `deliveries` -> `events.project_id`.
+ */
+export const replayRequests = pgTable(
+  'replay_requests',
+  {
+    originalDeliveryId: uuid('original_delivery_id')
+      .notNull()
+      .references(() => deliveries.id, { onDelete: 'restrict' }),
+    idempotencyKey: text('idempotency_key').notNull(),
+    replayDeliveryId: uuid('replay_delivery_id')
+      .notNull()
+      .references(() => deliveries.id, { onDelete: 'restrict' }),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.originalDeliveryId, table.idempotencyKey] })],
 );

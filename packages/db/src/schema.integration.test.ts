@@ -149,11 +149,13 @@ describe('migrations', () => {
     );
     const tableNames = result.rows.map((r) => r.table_name);
     expect(tableNames).toEqual([
+      'api_keys',
       'attempts',
       'deliveries',
       'destinations',
       'events',
       'projects',
+      'replay_requests',
       'sources',
     ]);
   });

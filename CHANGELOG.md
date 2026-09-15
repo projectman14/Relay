@@ -344,6 +344,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   responses, real Redis unavailability failing closed without corrupting
   delivery state, and confirmation that a full destination never
   hot-loops or holds its lease indefinitely).
+- Operator recovery for failed/dead deliveries (ADR-007, ADR-009,
+  ADR-010): delivery inspection, DLQ visibility, and replay. New
+  management endpoints — `GET /api/v1/deliveries/:id`,
+  `GET /api/v1/deliveries/:id/attempts` (keyset-paginated on the existing
+  `attempts_delivery_attempt_number_unique` index), `GET
+  /api/v1/deliveries/:id/payload` (exact raw bytes), `GET /api/v1/dlq`
+  (a logical view over `deliveries.status = 'dead'`, not a second
+  physical queue — keyset-paginated on the new
+  `deliveries_dead_created_at_idx`, filterable by `destinationId`/
+  `sourceId`/`createdAfter`/`createdBefore`), and `POST
+  /api/v1/deliveries/:id/replay`.
+- Replay (`packages/db/src/queries/replay.ts`) creates a brand-new
+  `pending` delivery referencing the same event and destination —
+  `replayed_from` lineage, `attempt_count = 0` — and never rewrites the
+  original (ADR-007: the original's status and attempt history stay
+  exactly as they were). Eligible only from `failed`/`dead` (`409`
+  otherwise); a replayed delivery goes through the *exact same* pipeline
+  as any other delivery — Redis scheduling, PostgreSQL claim/lease,
+  destination circuit/rate-limit/concurrency admission, the HTTP
+  executor — nothing special-cases "this came from a replay."
+  Replay-of-a-replay lineage points to the root original, never chains
+  (`D3.replayedFrom = D1`, not `D2`) — see docs/04-DELIVERY-ENGINE.md
+  "Replay".
+- Durable, cross-instance replay idempotency (`Idempotency-Key`, required
+  — docs/05-API.md): a new `replay_requests` table
+  (`(original_delivery_id, idempotency_key)` primary key) makes the same
+  key+delivery always resolve to the same replay, atomically — the new
+  delivery and the idempotency record are inserted in one transaction; a
+  conflict rolls back the entire transaction (no orphaned delivery row)
+  and a follow-up read returns the winning replay instead. Proven under a
+  real 10-way concurrent race in
+  `packages/db/src/queries/replay.test.ts`. Deliberately not an in-memory
+  map — this must (and does) work across multiple API instances and
+  survive a process restart.
+- Minimal management API-key authentication (ADR-010): a new `api_keys`
+  table stores `sha256(rawKey)`, never the raw key; every new endpoint
+  authenticates via `Authorization: Bearer <key>` and derives the
+  authenticated project server-side, never from a request path/body
+  parameter. Every query is project-scoped at the query level (joined
+  through `events.project_id`), making "belongs to another project" and
+  "doesn't exist" the same `404` — no cross-project existence leak. Key
+  issuance/rotation/revocation endpoints are not yet implemented — see
+  ADR-010's "Deferred" reasoning.
+- Sensitive-value redaction for inspection responses
+  (`apps/api/src/redact.ts`): `authorization`, `cookie`, `set-cookie`,
+  `proxy-authorization`, and `x-api-key` are redacted from both inbound
+  event headers and outbound attempt response headers before they ever
+  leave the API. `destinations.signing_secret_ciphertext` is never
+  included in any response.
+- Wires up two documented non-silent metric extensions:
+  `relay_dlq_entries_total`, `relay_delivery_replays_total{outcome}`,
+  `relay_delivery_replay_failures_total{reason}` — bounded labels only,
+  never a delivery/event ID.
+- 90 new tests, nearly all against real PostgreSQL (and real Redis where
+  a replay's Redis scheduling is exercised): 16 in
+  `packages/db/src/queries/replay.test.ts` (eligibility per status,
+  cross-project isolation, new-delivery field correctness, event
+  non-duplication, original-delivery immutability, replay-of-replay root
+  lineage, and the idempotency suite including a real 10-way concurrent
+  race); 13 in `packages/db/src/queries/inspection.test.ts`
+  (project-scoped fetch/404, attempt keyset pagination, payload
+  project-scoping, DLQ listing/pagination/filtering/bounding); 19 in
+  `apps/api/src/deliveries/route.integration.test.ts` and 7 in
+  `apps/api/src/dlq/route.integration.test.ts` (real Fastify app via
+  `.inject()`: auth required, cross-project 404s, header redaction,
+  attempt pagination end-to-end, exact raw payload bytes, replay
+  end-to-end including the real Redis scheduler, `Idempotency-Key`
+  required, idempotent-repeat `200` vs first-call `201`, `409` for every
+  non-eligible status, and Redis-scheduling-failure recovery proven
+  against a real unreachable Redis).
 
 ### Security
 
@@ -360,6 +430,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Ingestion payloads are bounded by `INGEST_MAX_BODY_BYTES` (new env var,
   default 1 MiB) and rejected by Fastify while still reading the request
   stream — never buffered unbounded before the limit is enforced.
+- Management API authentication (ADR-010): hashed bearer API keys, every
+  new endpoint project-scoped server-side, sensitive headers redacted
+  from inspection responses, destination signing secrets never returned,
+  cross-project resource access returns a uniform `404` (never revealing
+  that a resource exists in another project).
 
 ### Architecture
 
@@ -388,6 +463,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   explicit, narrow exception to "don't duplicate business logic," not an
   oversight; see the ADR for the full reasoning and the trade-off it
   accepts (two places to keep in sync if the policy semantics change).
+- ADR-010: management API authentication via hashed bearer API keys — a
+  new `api_keys` table, `sha256(rawKey)` looked up per request, reusing
+  the same "single indexed lookup, never a client-supplied ID as
+  ownership proof" pattern already established for dedup keys and lease
+  ownership rather than introducing a new auth framework. Implements the
+  authentication primitive only; key issuance/rotation/revocation
+  endpoints are explicitly deferred (see the ADR's "Consequences").
+- Replay idempotency (`replay_requests`, composite primary key on
+  `(original_delivery_id, idempotency_key)`) reuses the exact
+  `INSERT ... ON CONFLICT DO NOTHING` + transaction-rollback-on-conflict
+  pattern `ingestEvent` already established for dedup-key race-safety
+  (`packages/db/src/queries/ingest.ts`), applied to a second entity (the
+  new delivery row) created inside the same transaction as the
+  idempotency record — a genuine reuse of an existing pattern, not a new
+  one.
 
 - Selected Drizzle ORM (not Prisma, per `CLAUDE.md`) with `drizzle-kit` as
   the migration/query-builder tooling for `packages/db`, since the

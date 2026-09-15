@@ -249,3 +249,84 @@ Delivery is retried
 
 This can duplicate the HTTP request. It is expected under at-least-once
 semantics.
+
+## Dead letter queue
+
+Implemented. The DLQ is a logical/operator view over `deliveries.status =
+'dead'` — not a second physical queue (docs/05-API.md `GET /api/v1/dlq`).
+A `dead` delivery is otherwise an ordinary delivery row; nothing marks it
+for a separate storage location.
+
+## Replay
+
+Implemented (ADR-007, ADR-009's admission ordering applies unchanged).
+`POST /api/v1/deliveries/:id/replay` (docs/05-API.md).
+
+```text
+original delivery
+       ↓
+create NEW delivery (same event, same destination)
+       ↓
+new delivery.replayed_from = original delivery ID
+       ↓
+new delivery.status = pending, attempt_count = 0
+       ↓
+normal Redis scheduling → normal PostgreSQL claim/lease →
+normal destination admission (circuit/rate/concurrency) →
+normal HTTP executor → normal attempt persistence →
+normal success/retry/dead
+```
+
+Replay never rewrites the original delivery (ADR-007) — its status,
+`attempt_count`, and attempt history remain exactly as they were. The new
+delivery is otherwise an entirely ordinary `pending` delivery: nothing in
+the scheduler, claim/lease layer, destination admission, or HTTP executor
+special-cases "this delivery came from a replay." A replayed delivery is
+fully subject to the same circuit/rate-limit/concurrency controls and the
+same retry policy as any other delivery, starting from `attempt_count = 0`
+— it does not inherit the original's exhausted attempt count.
+
+### Eligibility
+
+Only `failed` and `dead` deliveries may be replayed. `pending`,
+`in_flight`, and `paused` are already schedulable or in-progress through
+the normal pipeline. `succeeded` is deliberately excluded — replaying a
+successful delivery is a distinct "re-send" concept the product hasn't
+specified, and conservatively excluding it avoids inventing that decision
+here. An ineligible replay attempt returns `409` and never mutates the
+original delivery.
+
+### Idempotency
+
+`Idempotency-Key` is required (docs/05-API.md). The same
+`(originalDeliveryId, idempotencyKey)` pair always produces the same
+replay delivery, enforced by a durable table
+(`replay_requests`, primary key `(original_delivery_id,
+idempotency_key)`) and a single atomic transaction — never an in-memory
+map, so this holds across multiple API instances and survives a process
+restart. See `packages/db/src/queries/replay.ts` for the exact mechanism
+(an `INSERT ... ON CONFLICT DO NOTHING` racing the new delivery's own
+insert inside one transaction, rolled back entirely on conflict so no
+orphan delivery is ever created).
+
+### Replay of a replay
+
+Lineage always points to the root original, never chains:
+
+```text
+D1 = original
+D2 = replay(D1)   → D2.replayed_from = D1
+D3 = replay(D2)   → D3.replayed_from = D1   (not D2)
+```
+
+This keeps `replayed_from` answering "what is this delivery ultimately a
+retry of," rather than requiring a caller to walk a chain to find the
+root.
+
+### Redis failure behavior
+
+The new delivery is committed to PostgreSQL first; mirroring it into
+Redis is best-effort and never part of the replay transaction. If Redis
+scheduling fails, the delivery is already durably `pending` with a
+correct `next_attempt_at` — reconciliation recovers it on its normal
+schedule, exactly as for any other delivery missing from Redis.
