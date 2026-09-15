@@ -1,23 +1,23 @@
 import { closeDb, createDb } from '@relay/db';
 import { connectRedis, createRedisClient, disconnectRedis } from '@relay/redis';
 
+import { ClaimLoop } from './claim/claim-loop.js';
 import { loadEnv } from './env.js';
 import { createLogger } from './logger.js';
 import { createSchedulerMetrics } from './metrics.js';
 import { startMetricsServer, stopMetricsServer } from './metrics-server.js';
 import { ReconciliationLoop } from './reconciliation/reconciliation-loop.js';
-import { Worker } from './worker.js';
+import { LeaseReaperLoop } from './reaper/lease-reaper-loop.js';
+import { generateWorkerId } from './worker-id.js';
 
 async function main(): Promise<void> {
   const env = loadEnv();
   const logger = createLogger(env);
+  const workerId = generateWorkerId();
 
   const dbHandle = createDb({ url: env.DATABASE_URL });
   const redis = createRedisClient({ url: env.REDIS_URL });
   await connectRedis(redis);
-
-  const worker = new Worker({ db: dbHandle, redis, logger });
-  worker.start();
 
   const metrics = createSchedulerMetrics();
   const metricsServer = startMetricsServer(metrics.registry, env.METRICS_PORT);
@@ -31,11 +31,28 @@ async function main(): Promise<void> {
   });
   reconciliationLoop.start();
   logger.info(
-    {
-      intervalMs: env.RECONCILIATION_INTERVAL_MS,
-      horizonMs: env.RECONCILIATION_HORIZON_MS,
-    },
+    { intervalMs: env.RECONCILIATION_INTERVAL_MS, horizonMs: env.RECONCILIATION_HORIZON_MS },
     'reconciliation loop started',
+  );
+
+  const leaseReaperLoop = new LeaseReaperLoop({ db: dbHandle.db }, logger, metrics, {
+    intervalMs: env.LEASE_REAPER_INTERVAL_MS,
+    batchSize: env.LEASE_REAPER_BATCH_SIZE,
+  });
+  leaseReaperLoop.start();
+  logger.info({ intervalMs: env.LEASE_REAPER_INTERVAL_MS }, 'lease reaper started');
+
+  const claimLoop = new ClaimLoop({ db: dbHandle.db, redis }, logger, metrics, {
+    workerId,
+    intervalMs: env.CLAIM_INTERVAL_MS,
+    batchSize: env.CLAIM_BATCH_SIZE,
+    leaseDurationMs: env.LEASE_DURATION_MS,
+    renewalIntervalMs: env.LEASE_RENEWAL_INTERVAL_MS,
+  });
+  claimLoop.start();
+  logger.info(
+    { workerId, intervalMs: env.CLAIM_INTERVAL_MS, leaseDurationMs: env.LEASE_DURATION_MS },
+    'claim loop started (execution layer not implemented yet)',
   );
 
   let shuttingDown = false;
@@ -45,8 +62,9 @@ async function main(): Promise<void> {
 
     logger.info({ signal }, 'shutting down');
     try {
+      claimLoop.stop(); // stops claiming; stops all active lease renewals
+      leaseReaperLoop.stop();
       reconciliationLoop.stop();
-      worker.stop();
       await stopMetricsServer(metricsServer);
       disconnectRedis(redis);
       await closeDb(dbHandle);

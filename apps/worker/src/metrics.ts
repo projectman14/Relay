@@ -1,25 +1,31 @@
 /**
- * Prometheus metrics for the scheduling/reconciliation layer.
+ * Prometheus metrics for the scheduling/reconciliation/claim/lease layer.
  *
- * The scheduler/lease gauge names (`relay_scheduler_ready_deliveries`,
- * `relay_scheduler_lag_seconds`) match docs/08-OBSERVABILITY.md "Metrics"
- * > "Scheduler/leases" exactly. `relay_scheduler_claims_total` and the
- * lease-expiration/recovery counters from that same doc section are
- * intentionally NOT registered here: this PR provides the atomic claim
- * primitive (`claimReadyDeliveries` in `@relay/redis`) but nothing yet
- * calls it in a running loop — that happens once the delivery worker
- * (next PR) exists. Registering an always-zero counter would be
- * misleading instrumentation.
+ * The scheduler/lease names — `relay_scheduler_ready_deliveries`,
+ * `relay_scheduler_lag_seconds`, `relay_scheduler_claims_total`,
+ * `relay_lease_expirations_total`, `relay_lease_recoveries_total` — match
+ * docs/08-OBSERVABILITY.md "Metrics" > "Scheduler/leases" exactly. The
+ * previous PR (Redis scheduler) deliberately left the latter three
+ * unregistered since nothing called the underlying operations yet; this
+ * PR's claim loop, lease renewal, and reaper now do, so they're wired up
+ * for real:
+ *   - `relay_scheduler_claims_total` — candidate delivery IDs received
+ *     from Redis's `claimReadyDeliveries` (the *coordination* claim, not
+ *     the authoritative one).
+ *   - `relay_lease_expirations_total` — incremented when an owning
+ *     worker's own renewal attempt fails, i.e. it discovers it no longer
+ *     holds the lease.
+ *   - `relay_lease_recoveries_total` — incremented by the count of
+ *     deliveries the reaper actually recovers (`IN_FLIGHT` → `PENDING`).
  *
- * `relay_reconciliation_*` names are NOT in docs/08-OBSERVABILITY.md's
- * fixed metric list (that doc has no "Reconciliation" subsection) — they
- * extend the established `relay_` naming convention to cover what this
- * PR actually added, per the task's own request for reconciliation
- * metrics. Flagged here and in CHANGELOG.md as a documented,
- * non-silent addition.
+ * `relay_worker_*` names extend the established `relay_` convention for
+ * things docs/08 doesn't name explicitly (the PostgreSQL-level
+ * claimed/stale/error distinction, active lease count, loop duration) —
+ * same non-silent-extension pattern as `relay_reconciliation_*` from the
+ * prior PR.
  *
  * Bounded labels only (docs/08-OBSERVABILITY.md "Metric cardinality") —
- * never delivery ID/event ID.
+ * never delivery ID, event ID, or worker ID.
  */
 
 import { Counter, Gauge, Histogram, Registry } from 'prom-client';
@@ -33,6 +39,13 @@ export interface SchedulerMetrics {
   reconciliationBatchSize: Histogram;
   reconciliationSyncedTotal: Counter;
   reconciliationStaleRemovedTotal: Counter;
+  schedulerClaimsTotal: Counter;
+  leaseExpirationsTotal: Counter;
+  leaseRecoveriesTotal: Counter;
+  workerClaimsTotal: Counter<'result'>;
+  workerLeaseRenewalsTotal: Counter<'result'>;
+  workerActiveLeases: Gauge;
+  workerLoopDurationSeconds: Histogram<'loop'>;
 }
 
 export function createSchedulerMetrics(registry: Registry = new Registry()): SchedulerMetrics {
@@ -81,6 +94,51 @@ export function createSchedulerMetrics(registry: Registry = new Registry()): Sch
     registers: [registry],
   });
 
+  const schedulerClaimsTotal = new Counter({
+    name: 'relay_scheduler_claims_total',
+    help: 'Total candidate delivery IDs received from the Redis scheduler (coordination claim, not authoritative).',
+    registers: [registry],
+  });
+
+  const leaseExpirationsTotal = new Counter({
+    name: 'relay_lease_expirations_total',
+    help: "Total times an owning worker discovered it no longer held a delivery's lease (a renewal attempt failed).",
+    registers: [registry],
+  });
+
+  const leaseRecoveriesTotal = new Counter({
+    name: 'relay_lease_recoveries_total',
+    help: 'Total deliveries recovered from an expired lease (in_flight -> pending) by the reaper.',
+    registers: [registry],
+  });
+
+  const workerClaimsTotal = new Counter({
+    name: 'relay_worker_pg_claims_total',
+    help: 'Total PostgreSQL authoritative claim attempts, by result.',
+    labelNames: ['result'] as const, // 'claimed' | 'stale' | 'error'
+    registers: [registry],
+  });
+
+  const workerLeaseRenewalsTotal = new Counter({
+    name: 'relay_worker_lease_renewals_total',
+    help: 'Total lease renewal attempts, by result.',
+    labelNames: ['result'] as const, // 'success' | 'failure' | 'error'
+    registers: [registry],
+  });
+
+  const workerActiveLeases = new Gauge({
+    name: 'relay_worker_active_leases',
+    help: 'Number of deliveries this worker process currently believes it holds a lease on.',
+    registers: [registry],
+  });
+
+  const workerLoopDurationSeconds = new Histogram({
+    name: 'relay_worker_loop_duration_seconds',
+    help: 'Duration in seconds of one claim-loop or reaper-loop tick, by loop.',
+    labelNames: ['loop'] as const, // 'claim' | 'reaper'
+    registers: [registry],
+  });
+
   return {
     registry,
     readyDeliveries,
@@ -90,5 +148,12 @@ export function createSchedulerMetrics(registry: Registry = new Registry()): Sch
     reconciliationBatchSize,
     reconciliationSyncedTotal,
     reconciliationStaleRemovedTotal,
+    schedulerClaimsTotal,
+    leaseExpirationsTotal,
+    leaseRecoveriesTotal,
+    workerClaimsTotal,
+    workerLeaseRenewalsTotal,
+    workerActiveLeases,
+    workerLoopDurationSeconds,
   };
 }
