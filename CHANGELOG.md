@@ -273,6 +273,77 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   worker cannot overwrite a newly-claimed delivery's outcome, bounded
   response body, a hanging endpoint not blocking the worker, redirects
   not followed, and inbound headers not blindly forwarded).
+- Per-destination isolation and backpressure (ADR-005, ADR-009): distributed
+  concurrency limits, rate limiting, and circuit-breaker coordination, so
+  one slow or failing destination can never starve another. Admission is
+  checked in order — circuit → rate limit → concurrency — always before
+  a concurrency slot is occupied and always before any HTTP request.
+  `packages/redis` gained three focused primitives, each a small atomic
+  Lua script: `acquireDestinationSlot`/`releaseDestinationSlot` (a
+  per-destination sorted set of expiring acquisition tokens — a crashed
+  worker's slot is pruned lazily on the next acquisition attempt, no
+  reaper needed); `admitDestinationRateLimit` (a token bucket — exact
+  burst then sustained `rate_limit_rps`, `rate_limit_rps = NULL` disables
+  it entirely); and `admitDestinationCircuit`/`recordDestinationCircuitOutcome`/
+  `abortDestinationCircuitProbe` (the OPEN → HALF_OPEN transition and
+  single-probe-holder guarantee as one atomic operation, so concurrent
+  workers can never both believe they hold the probe, and the probe lock
+  itself expires so a crashed prober never leaves the circuit stuck in
+  HALF_OPEN).
+- `apps/worker/src/execution/destination-admission.ts` orchestrates the
+  three controls for `delivery-executor.ts`: a rejection is never
+  treated as an HTTP attempt (no attempt row, no `attempt_count`
+  increment, no circuit signal) and never holds the delivery's
+  PostgreSQL lease — it's released immediately via a new
+  `releaseDeliveryLease` (`packages/db`, the same ownership-aware
+  conditional UPDATE as every other lease operation) and rescheduled:
+  precisely, using the rate limiter's computed wait or the circuit's
+  cooldown remaining; a short bounded delay for "concurrency full",
+  which has no equivalently precise signal. If Redis is unavailable, the
+  check fails closed — rejected and rescheduled, never executed unmetered.
+- Circuit-breaker failure/success signals reuse `@relay/core`'s existing
+  result classification without duplicating it: a retryable-failure
+  outcome (408/425/429/5xx/network/timeout) counts as a circuit failure,
+  success counts as a circuit success, and an ordinary application-level
+  4xx is circuit-neutral (the destination is reachable and responding,
+  just rejecting the payload — docs/04-DELIVERY-ENGINE.md "Circuit
+  breaker").
+- `destinations.circuit_state`/`circuit_opened_at` (existing, previously
+  unused columns) are now best-effort mirrored on every real transition,
+  for external inspection continuity — never read back to make an
+  admission decision.
+- Wired up the remaining docs/08-OBSERVABILITY.md "Destination controls"
+  metrics: `relay_destination_concurrency_acquire_total`,
+  `relay_destination_concurrency_rejected_total`,
+  `relay_destination_rate_limit_rejected_total`,
+  `relay_destination_circuit_open_total`,
+  `relay_destination_circuit_half_open_total`,
+  `relay_destination_circuit_transitions_total`,
+  `relay_destination_admission_latency_seconds`, plus one documented
+  non-silent extension (`relay_destination_concurrency_active`, a
+  per-process gauge). No destination ID or URL in any label.
+- 87 new tests, nearly all against real Redis and/or real PostgreSQL: 26
+  in `packages/redis` (`destination-concurrency.test.ts`,
+  `destination-rate-limiter.test.ts`, `destination-circuit.test.ts` — real
+  concurrency races proving the limit is never exceeded, crash recovery
+  for both the concurrency slot and the half-open probe lock, burst/refill
+  behavior, the full CLOSED→OPEN→HALF_OPEN→CLOSED/OPEN lifecycle, only one
+  probe ever granted under a real 20-way race); 3 in `packages/db`
+  (`releaseDeliveryLease` ownership-aware release,
+  `updateDestinationCircuitState` mirror); 22 fully-injected unit in
+  `apps/worker` (`delivery-executor.test.ts` — admission rejection paths,
+  fail-closed on a thrown admission check, circuit-outcome mapping); 15
+  real PostgreSQL+Redis+fake-HTTP-destination end-to-end
+  (`destination-isolation.integration.test.ts` — a real blocking HTTP
+  server proving at most N simultaneous requests for `max_concurrency = N`
+  under real concurrent execution (never mocked counters), destination A
+  hanging without affecting destination B's latency, a crashed worker's
+  concurrency slot and half-open probe both recovering automatically,
+  burst-then-reject rate-limit behavior across simulated workers, the
+  full open→half-open→closed/reopened circuit lifecycle via real HTTP
+  responses, real Redis unavailability failing closed without corrupting
+  delivery state, and confirmation that a full destination never
+  hot-loops or holds its lease indefinitely).
 
 ### Security
 
@@ -305,6 +376,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   but persisting it is a single conditional UPDATE, not a
   read-then-write, to avoid reintroducing the race window that pattern
   exists to close.
+- ADR-009: distributed destination concurrency/rate-limit/circuit-breaker
+  coordination lives in Redis (ADR-002), each as a small atomic Lua
+  script, following the same shape as `packages/db`'s conditional-UPDATE
+  lease operations for the same reason — many workers racing over one
+  shared resource needs one atomic operation, not a read-then-write. The
+  circuit-breaker Lua scripts deliberately re-implement (never call)
+  `@relay/core`'s pure transition rules, since Lua cannot invoke
+  TypeScript and the OPEN → HALF_OPEN transition plus single-probe
+  guarantee must be atomic across racing workers — documented as an
+  explicit, narrow exception to "don't duplicate business logic," not an
+  oversight; see the ADR for the full reasoning and the trade-off it
+  accepts (two places to keep in sync if the policy semantics change).
 
 - Selected Drizzle ORM (not Prisma, per `CLAUDE.md`) with `drizzle-kit` as
   the migration/query-builder tooling for `packages/db`, since the

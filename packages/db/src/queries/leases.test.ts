@@ -6,7 +6,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { RelayDbHandle } from '../client.js';
 import { deliveries, destinations, events, projects, sources } from '../schema.js';
 import { createIsolatedTestDb } from '../test-support.js';
-import { claimPendingDelivery, recoverExpiredLeases, renewDeliveryLease } from './leases.js';
+import {
+  claimPendingDelivery,
+  recoverExpiredLeases,
+  releaseDeliveryLease,
+  renewDeliveryLease,
+} from './leases.js';
 
 /**
  * Real-PostgreSQL tests for the worker lease lifecycle
@@ -468,6 +473,68 @@ describe('crash recovery lifecycle (end-to-end)', () => {
     expect(claimedByB).not.toBeNull();
     expect(claimedByB!.leaseOwner).toBe('worker-b');
     expect(claimedByB!.attemptCount).toBe(0);
+  });
+});
+
+describe('releaseDeliveryLease', () => {
+  it('releases an owned in_flight delivery back to pending with the given next_attempt_at, no attempt recorded', async () => {
+    const now = new Date();
+    const delivery = await insertDelivery({ nextAttemptAt: new Date(now.getTime() - 1000) });
+    const claimed = await claimPendingDelivery(handle.db, {
+      deliveryId: delivery.id,
+      workerId: 'worker-a',
+      now,
+      leaseDurationMs: LEASE_MS,
+    });
+    expect(claimed).not.toBeNull();
+
+    const rescheduleAt = new Date(now.getTime() + 2000);
+    const released = await releaseDeliveryLease(handle.db, {
+      deliveryId: delivery.id,
+      workerId: 'worker-a',
+      nextAttemptAt: rescheduleAt,
+    });
+    expect(released).toBe(true);
+
+    const [row] = await handle.db.select().from(deliveries).where(eqId(delivery.id));
+    expect(row!.status).toBe('pending');
+    expect(row!.nextAttemptAt?.getTime()).toBe(rescheduleAt.getTime());
+    expect(row!.leaseOwner).toBeNull();
+    expect(row!.leaseExpiresAt).toBeNull();
+    expect(row!.attemptCount).toBe(0); // admission rejection is never an attempt
+  });
+
+  it('rejects release by a non-owning worker', async () => {
+    const now = new Date();
+    const delivery = await insertDelivery({ nextAttemptAt: new Date(now.getTime() - 1000) });
+    await claimPendingDelivery(handle.db, {
+      deliveryId: delivery.id,
+      workerId: 'worker-a',
+      now,
+      leaseDurationMs: LEASE_MS,
+    });
+
+    const released = await releaseDeliveryLease(handle.db, {
+      deliveryId: delivery.id,
+      workerId: 'worker-b',
+      nextAttemptAt: new Date(now.getTime() + 1000),
+    });
+    expect(released).toBe(false);
+
+    const [row] = await handle.db.select().from(deliveries).where(eqId(delivery.id));
+    expect(row!.status).toBe('in_flight');
+    expect(row!.leaseOwner).toBe('worker-a');
+  });
+
+  it('rejects release of a delivery that is not in_flight', async () => {
+    const delivery = await insertDelivery({ status: 'pending', nextAttemptAt: new Date() });
+
+    const released = await releaseDeliveryLease(handle.db, {
+      deliveryId: delivery.id,
+      workerId: 'worker-a',
+      nextAttemptAt: new Date(),
+    });
+    expect(released).toBe(false);
   });
 });
 

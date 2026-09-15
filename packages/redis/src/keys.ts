@@ -14,3 +14,48 @@
  * executable.
  */
 export const SCHEDULED_DELIVERIES_KEY = 'relay:scheduled';
+
+/**
+ * Per-destination coordination state — docs/04-DELIVERY-ENGINE.md
+ * "Destination concurrency" / "Rate limiting" / "Circuit breaker" (ADR-005
+ * destination isolation, ADR-009 distributed destination admission). All
+ * of it is rebuildable coordination state, never the source of truth for
+ * a delivery's own status (ADR-001) — a Redis outage degrades admission
+ * behavior (see `destination-circuit.ts` etc.'s fail-closed policy) but
+ * never corrupts a delivery's durable PostgreSQL state.
+ *
+ * `relay:destination:{id}:*` — deliberately namespaced under a different
+ * top-level segment than `relay:scheduled` so per-destination keys can
+ * never collide with the scheduler's single global key.
+ */
+
+/** ZSET of currently-held concurrency slot tokens for one destination.
+ * Member: an opaque per-acquisition token. Score: the slot's expiry time
+ * (ms since epoch) — a slot the holder never explicitly releases (e.g. a
+ * crashed worker) is pruned lazily by the next `acquire` call for that
+ * destination, never left to leak the counter permanently. */
+export function destinationConcurrencyKey(destinationId: string): string {
+  return `relay:destination:${destinationId}:concurrency`;
+}
+
+/** HASH holding one destination's token-bucket rate limiter state
+ * (`tokens`, `ts`). Self-expiring (see `destination-rate-limiter.ts`) so
+ * an idle destination's bucket doesn't persist forever — it simply starts
+ * full again next time, standard token-bucket behavior. */
+export function destinationRateLimitKey(destinationId: string): string {
+  return `relay:destination:${destinationId}:ratelimit`;
+}
+
+/** HASH holding one destination's circuit-breaker state (`state`,
+ * `opened_at`, `failures`). */
+export function destinationCircuitKey(destinationId: string): string {
+  return `relay:destination:${destinationId}:circuit`;
+}
+
+/** STRING lock, present only while a half-open probe is in flight for
+ * this destination. Value: the probe holder's opaque token. Expires via
+ * `PX` so a worker that crashes mid-probe never leaves the circuit stuck
+ * in `half_open` with no one able to probe again. */
+export function destinationCircuitProbeKey(destinationId: string): string {
+  return `relay:destination:${destinationId}:circuit:probe`;
+}

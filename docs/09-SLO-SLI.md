@@ -38,6 +38,14 @@ SLI:
 healthy-destination latency while an unrelated destination is deliberately
 slow/unhealthy.
 
+Mechanism implemented (ADR-005, ADR-009): per-destination distributed
+concurrency limits, rate limiting, and circuit-breaker coordination — see
+docs/04-DELIVERY-ENGINE.md "Destination admission". Proven directly by
+`apps/worker/src/execution/destination-isolation.integration.test.ts`,
+which runs a hung destination alongside a healthy one and asserts the
+healthy one's latency is unaffected — a measured test result, not yet a
+tracked production SLO/benchmark (docs/10-BENCHMARKS.md "Important rule").
+
 ## Dashboard query latency
 
 Measure p50/p95/p99 for:

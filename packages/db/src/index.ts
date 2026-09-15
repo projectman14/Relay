@@ -21,7 +21,10 @@ export type {
 export { findDeliveryStatuses, findSchedulableDeliveries } from './queries/deliveries.js';
 
 export type { DestinationRow } from './queries/destinations.js';
-export { listActiveDestinationsForSource } from './queries/destinations.js';
+export {
+  listActiveDestinationsForSource,
+  updateDestinationCircuitState,
+} from './queries/destinations.js';
 
 export type {
   EventRow,
@@ -38,11 +41,13 @@ export type {
   ClaimPendingDeliveryInput,
   DeliveryRow,
   RecoverExpiredLeasesInput,
+  ReleaseDeliveryLeaseInput,
   RenewDeliveryLeaseInput,
 } from './queries/leases.js';
 export {
   claimPendingDelivery,
   recoverExpiredLeases,
+  releaseDeliveryLease,
   renewDeliveryLease,
 } from './queries/leases.js';
 

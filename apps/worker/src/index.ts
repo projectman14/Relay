@@ -48,6 +48,14 @@ async function main(): Promise<void> {
     responseTimeoutMs: env.HTTP_RESPONSE_TIMEOUT_MS,
     totalTimeoutMs: env.HTTP_TOTAL_TIMEOUT_MS,
     maxResponseBodyBytes: env.HTTP_MAX_RESPONSE_BODY_BYTES,
+    concurrencySlotLeaseMs: env.DESTINATION_CONCURRENCY_SLOT_LEASE_MS,
+    rateLimitBurstMultiplier: env.RATE_LIMIT_BURST_MULTIPLIER,
+    rateLimitBucketTtlSeconds: env.RATE_LIMIT_BUCKET_TTL_SECONDS,
+    circuitFailureThreshold: env.CIRCUIT_FAILURE_THRESHOLD,
+    circuitCooldownMs: env.CIRCUIT_COOLDOWN_MS,
+    circuitProbeLeaseMs: env.CIRCUIT_PROBE_LEASE_MS,
+    circuitStateTtlSeconds: env.CIRCUIT_STATE_TTL_SECONDS,
+    admissionRetryDelayMs: env.DESTINATION_ADMISSION_RETRY_DELAY_MS,
   });
 
   const claimLoop = new ClaimLoop({ db: dbHandle.db, redis }, logger, metrics, {
