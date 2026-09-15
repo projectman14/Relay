@@ -50,6 +50,24 @@ const envSchema = z.object({
   /** Max leases recovered per reaper tick — bounds each run against
    * PostgreSQL regardless of how many leases have expired. */
   LEASE_REAPER_BATCH_SIZE: z.coerce.number().int().positive().default(200),
+
+  /**
+   * Outbound HTTP delivery config. docs/04-DELIVERY-ENGINE.md requires
+   * bounded execution but does not specify exact timeout/body-size
+   * values — reasonable development defaults, not architecture-mandated.
+   * See apps/worker/src/execution/http-client.ts for what each timeout
+   * phase actually bounds.
+   */
+  /** Bounds DNS + connect + TLS + request send + time-to-first-byte. */
+  HTTP_RESPONSE_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
+  /** Bounds the entire HTTP execution, including reading the (bounded)
+   * response body — well above LEASE_DURATION_MS so a slow-but-live
+   * destination doesn't routinely lose its lease mid-request. */
+  HTTP_TOTAL_TIMEOUT_MS: z.coerce.number().int().positive().default(25_000),
+  /** Hard cap on captured response body bytes. Must not exceed the
+   * `attempts.response_body` CHECK constraint's bound (64 KiB) —
+   * enforced defensively in code regardless of this value. */
+  HTTP_MAX_RESPONSE_BODY_BYTES: z.coerce.number().int().positive().default(65_536),
 });
 
 export type Env = z.infer<typeof envSchema>;

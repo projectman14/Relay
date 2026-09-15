@@ -112,6 +112,9 @@ importers:
       '@relay/redis':
         specifier: workspace:*
         version: link:../../packages/redis
+      '@relay/verify':
+        specifier: workspace:*
+        version: link:../../packages/verify
       pino:
         specifier: ^9.6.0
         version: 9.14.0

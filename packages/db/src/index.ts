@@ -45,3 +45,11 @@ export {
   recoverExpiredLeases,
   renewDeliveryLease,
 } from './queries/leases.js';
+
+export type {
+  AttemptRow,
+  DeliveryExecutionContext,
+  RecordAttemptOutcomeInput,
+  RecordAttemptOutcomeResult,
+} from './queries/execution.js';
+export { loadDeliveryExecutionContext, recordAttemptOutcome } from './queries/execution.js';
