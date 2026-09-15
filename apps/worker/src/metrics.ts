@@ -33,10 +33,23 @@
  * `relay_delivery_lease_lost_total`), same convention as `relay_worker_*`.
  * See `execution/delivery-executor.ts` for exactly what increments each.
  *
+ * This PR adds destination isolation (ADR-005, ADR-009): distributed
+ * concurrency, rate limiting, and circuit-breaker coordination, all
+ * `relay_destination_*` names, matching docs/08-OBSERVABILITY.md's
+ * example set exactly (`_concurrency_acquire_total`,
+ * `_concurrency_rejected_total`, `_rate_limit_rejected_total`,
+ * `_circuit_open_total`, `_circuit_half_open_total`,
+ * `_circuit_transitions_total`, `_admission_latency_seconds`), plus one
+ * documented non-silent extension (`_concurrency_active`, a
+ * per-process gauge, same convention as `workerActiveLeases`). None are
+ * labeled by destination ID — see
+ * `apps/worker/src/execution/destination-admission.ts`.
+ *
  * Bounded labels only (docs/08-OBSERVABILITY.md "Metric cardinality") —
- * never delivery ID, event ID, worker ID, or destination URL. Delivery
- * outcome (`success` / `retryable_failure` / `terminal_failure`) is a
- * fixed 3-value label, the same bounded-enum pattern already used by
+ * never delivery ID, event ID, worker ID, destination ID, or destination
+ * URL. Delivery outcome (`success` / `retryable_failure` /
+ * `terminal_failure`) and circuit transition are fixed small-enum labels,
+ * the same bounded pattern already used by
  * `workerClaimsTotal`/`workerLeaseRenewalsTotal`.
  */
 
@@ -65,6 +78,14 @@ export interface SchedulerMetrics {
   deliveryFailuresTotal: Counter<'reason'>;
   deliveryTimeoutsTotal: Counter<'phase'>;
   deliveryLeaseLostTotal: Counter;
+  destinationConcurrencyAcquireTotal: Counter;
+  destinationConcurrencyRejectedTotal: Counter;
+  destinationConcurrencyActive: Gauge;
+  destinationRateLimitRejectedTotal: Counter;
+  destinationCircuitOpenTotal: Counter;
+  destinationCircuitHalfOpenTotal: Counter;
+  destinationCircuitTransitionsTotal: Counter<'transition'>;
+  destinationAdmissionLatencySeconds: Histogram;
 }
 
 export function createSchedulerMetrics(registry: Registry = new Registry()): SchedulerMetrics {
@@ -205,6 +226,56 @@ export function createSchedulerMetrics(registry: Registry = new Registry()): Sch
     registers: [registry],
   });
 
+  const destinationConcurrencyAcquireTotal = new Counter({
+    name: 'relay_destination_concurrency_acquire_total',
+    help: 'Total destination concurrency slots successfully acquired.',
+    registers: [registry],
+  });
+
+  const destinationConcurrencyRejectedTotal = new Counter({
+    name: 'relay_destination_concurrency_rejected_total',
+    help: 'Total admission attempts rejected because a destination was at its concurrency limit.',
+    registers: [registry],
+  });
+
+  const destinationConcurrencyActive = new Gauge({
+    name: 'relay_destination_concurrency_active',
+    help: 'Number of destination concurrency slots this worker process currently holds, summed across all destinations.',
+    registers: [registry],
+  });
+
+  const destinationRateLimitRejectedTotal = new Counter({
+    name: 'relay_destination_rate_limit_rejected_total',
+    help: 'Total admission attempts rejected by a destination rate limit.',
+    registers: [registry],
+  });
+
+  const destinationCircuitOpenTotal = new Counter({
+    name: 'relay_destination_circuit_open_total',
+    help: 'Total admission attempts rejected because a destination circuit was open.',
+    registers: [registry],
+  });
+
+  const destinationCircuitHalfOpenTotal = new Counter({
+    name: 'relay_destination_circuit_half_open_total',
+    help: 'Total half-open probes granted for a destination circuit.',
+    registers: [registry],
+  });
+
+  const destinationCircuitTransitionsTotal = new Counter({
+    name: 'relay_destination_circuit_transitions_total',
+    help: 'Total destination circuit-breaker state transitions, by transition.',
+    labelNames: ['transition'] as const, // closed_to_open | open_to_half_open | half_open_to_closed | half_open_to_open
+    registers: [registry],
+  });
+
+  const destinationAdmissionLatencySeconds = new Histogram({
+    name: 'relay_destination_admission_latency_seconds',
+    help: 'Duration in seconds of the circuit + rate-limit + concurrency admission check phase, before HTTP execution or rejection.',
+    buckets: [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1],
+    registers: [registry],
+  });
+
   return {
     registry,
     readyDeliveries,
@@ -228,5 +299,13 @@ export function createSchedulerMetrics(registry: Registry = new Registry()): Sch
     deliveryFailuresTotal,
     deliveryTimeoutsTotal,
     deliveryLeaseLostTotal,
+    destinationConcurrencyAcquireTotal,
+    destinationConcurrencyRejectedTotal,
+    destinationConcurrencyActive,
+    destinationRateLimitRejectedTotal,
+    destinationCircuitOpenTotal,
+    destinationCircuitHalfOpenTotal,
+    destinationCircuitTransitionsTotal,
+    destinationAdmissionLatencySeconds,
   };
 }

@@ -160,6 +160,14 @@ function makeExecutor(overrides: Partial<Parameters<typeof createDeliveryExecuto
     maxResponseBodyBytes: 1024,
     workerId: 'worker-a',
     retryPolicy: DEFAULT_RETRY_POLICY,
+    concurrencySlotLeaseMs: 30_000,
+    rateLimitBurstMultiplier: 1,
+    rateLimitBucketTtlSeconds: 3600,
+    circuitFailureThreshold: 5,
+    circuitCooldownMs: 60_000,
+    circuitProbeLeaseMs: 30_000,
+    circuitStateTtlSeconds: 604_800,
+    admissionRetryDelayMs: 2_000,
     ...overrides,
   });
   return { executor, metrics };

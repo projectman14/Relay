@@ -42,9 +42,16 @@ useful in logs.
 - `relay_lease_recoveries_total`
 
 ### Destination controls
-- circuit state transitions;
-- concurrency acquisition failures;
-- rate-limit waits.
+Implemented (ADR-005, ADR-009) as `relay_destination_*`, no destination ID
+or URL in any label:
+- `relay_destination_concurrency_acquire_total`
+- `relay_destination_concurrency_rejected_total`
+- `relay_destination_rate_limit_rejected_total`
+- `relay_destination_circuit_open_total`
+- `relay_destination_circuit_half_open_total`
+- `relay_destination_circuit_transitions_total` (label: `transition`,
+  bounded 4-value enum)
+- `relay_destination_admission_latency_seconds`
 
 ### WebSocket
 - active connections;

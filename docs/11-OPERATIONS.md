@@ -40,7 +40,11 @@ Expected:
 - already persisted events remain safe;
 - new durable ingestion should not depend on Redis;
 - workers may temporarily stop scheduling;
-- reconciliation should restore due pending work after Redis returns.
+- reconciliation should restore due pending work after Redis returns;
+- destination admission (concurrency/rate-limit/circuit — docs/04-DELIVERY-ENGINE.md
+  "Redis failure policy") fails closed: affected deliveries are rescheduled
+  rather than executed unmetered, and no delivery's PostgreSQL state is
+  put at risk.
 
 ### PostgreSQL unavailable
 
@@ -53,8 +57,12 @@ Expected:
 
 Expected:
 - retries occur according to policy;
-- circuit breaker can open;
-- unrelated destinations remain schedulable.
+- circuit breaker can open — coordinated in Redis, mirrored best-effort
+  into `destinations.circuit_state`/`circuit_opened_at` for inspection
+  (docs/04-DELIVERY-ENGINE.md "Destination admission");
+- destination concurrency/rate-limit budgets are exhausted independently
+  per destination;
+- unrelated destinations remain schedulable and unaffected.
 
 ### Worker crash
 

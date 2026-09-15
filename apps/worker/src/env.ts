@@ -1,4 +1,4 @@
-import { DEFAULT_LEASE_DURATION_MS } from '@relay/core';
+import { DEFAULT_CIRCUIT_BREAKER_POLICY, DEFAULT_LEASE_DURATION_MS } from '@relay/core';
 import { z } from 'zod';
 
 const envSchema = z.object({
@@ -68,6 +68,62 @@ const envSchema = z.object({
    * `attempts.response_body` CHECK constraint's bound (64 KiB) —
    * enforced defensively in code regardless of this value. */
   HTTP_MAX_RESPONSE_BODY_BYTES: z.coerce.number().int().positive().default(65_536),
+
+  /**
+   * Destination isolation config (ADR-005, ADR-009): distributed
+   * concurrency, rate limiting, and circuit-breaker coordination in
+   * Redis. docs/04-DELIVERY-ENGINE.md establishes *that* each destination
+   * has its own budget/circuit but not these specific
+   * durations/multipliers — reasonable development defaults, not
+   * architecture-mandated values. See
+   * apps/worker/src/execution/destination-admission.ts.
+   */
+  /** How long a concurrency slot is held before it's considered
+   * abandoned (crashed worker) and pruned. Must comfortably exceed
+   * HTTP_TOTAL_TIMEOUT_MS — the slot must outlive the bounded HTTP call
+   * it covers. */
+  DESTINATION_CONCURRENCY_SLOT_LEASE_MS: z.coerce.number().int().positive().default(30_000),
+  /** Bucket size multiplier for the token-bucket rate limiter: capacity =
+   * rate_limit_rps * this. 1 means "burst up to 1 second's worth of
+   * tokens, then sustained at rate_limit_rps" — see
+   * apps/worker/src/execution/destination-admission.ts and
+   * packages/redis/src/destination-rate-limiter.ts for the exact
+   * semantics this multiplies. */
+  RATE_LIMIT_BURST_MULTIPLIER: z.coerce.number().positive().default(1),
+  /** Housekeeping TTL for an idle destination's rate-limit bucket —
+   * expiry is harmless (a fresh bucket starts full), this just avoids
+   * keeping Redis state for destinations no longer receiving traffic. */
+  RATE_LIMIT_BUCKET_TTL_SECONDS: z.coerce.number().int().positive().default(3600),
+  /** Consecutive retryable-failure threshold before a destination's
+   * circuit opens. Reuses `@relay/core`'s existing default rather than
+   * duplicating the value (see `DEFAULT_CIRCUIT_BREAKER_POLICY`). */
+  CIRCUIT_FAILURE_THRESHOLD: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(DEFAULT_CIRCUIT_BREAKER_POLICY.failureThreshold),
+  /** How long an open circuit waits before allowing a half-open probe. */
+  CIRCUIT_COOLDOWN_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(DEFAULT_CIRCUIT_BREAKER_POLICY.cooldownMs),
+  /** How long a granted half-open probe lock is held before a crashed
+   * prober's lock is considered abandoned. Must comfortably exceed
+   * HTTP_TOTAL_TIMEOUT_MS, same reasoning as the concurrency slot lease. */
+  CIRCUIT_PROBE_LEASE_MS: z.coerce.number().int().positive().default(30_000),
+  /** Housekeeping TTL for a destination's circuit HASH. */
+  CIRCUIT_STATE_TTL_SECONDS: z.coerce.number().int().positive().default(604_800), // 7 days
+  /**
+   * Bounded reschedule delay for admission rejections that have no
+   * precise "try again at" signal of their own (concurrency full; a
+   * half-open probe already in flight). Rate-limit rejections instead use
+   * the limiter's own computed `retryAfterMs`; circuit-open rejections
+   * use the cooldown's remaining time — both are more precise than this
+   * constant. Deliberately short: bounded, not a hot loop, but no worse
+   * than the claim loop's own polling interval order of magnitude.
+   */
+  DESTINATION_ADMISSION_RETRY_DELAY_MS: z.coerce.number().int().positive().default(2_000),
 });
 
 export type Env = z.infer<typeof envSchema>;

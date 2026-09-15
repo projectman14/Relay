@@ -99,6 +99,65 @@ export async function renewDeliveryLease(
   return rows.length > 0;
 }
 
+export interface ReleaseDeliveryLeaseInput {
+  deliveryId: string;
+  workerId: string;
+  /** When the delivery should next become schedulable — the caller
+   * decides this based on why admission couldn't proceed (e.g. a
+   * rate-limiter's precise retry delay, a circuit's cooldown end, or a
+   * short bounded backoff for "concurrency full" — see
+   * `apps/worker/src/execution/destination-admission.ts`). */
+  nextAttemptAt: Date;
+}
+
+/**
+ * Voluntarily releases an owned lease back to `PENDING`, without
+ * recording any attempt — for admission control (destination circuit
+ * open, rate-limited, or concurrency full: docs/04-DELIVERY-ENGINE.md
+ * "Destination concurrency" / "Rate limiting" / "Circuit breaker"). A
+ * worker must never hold a PostgreSQL lease indefinitely while waiting
+ * for Redis-coordinated capacity — this is the same shape as
+ * `recoverExpiredLeases`'s per-row effect, but caller-initiated (this
+ * worker still holds the lease and is choosing to give it up) rather
+ * than reaper-initiated (the lease already expired), and with a
+ * caller-supplied `next_attempt_at` rather than "now".
+ *
+ * Same ownership-aware conditional UPDATE as every other lease
+ * operation here: requires `status = 'in_flight' AND lease_owner =
+ * :workerId`, so a worker that has already lost its lease (e.g. racing
+ * the reaper) can never release/reschedule a delivery it no longer
+ * owns. Returns `false` if the affected row count is zero — the caller
+ * must not treat the delivery as its own responsibility past that
+ * point.
+ *
+ * Does NOT increment `attempt_count`: no HTTP request was made (see
+ * `apps/worker/src/execution/delivery-executor.ts`'s admission-rejection
+ * path).
+ */
+export async function releaseDeliveryLease(
+  db: RelayDb,
+  input: ReleaseDeliveryLeaseInput,
+): Promise<boolean> {
+  const rows = await db
+    .update(deliveries)
+    .set({
+      status: 'pending',
+      nextAttemptAt: input.nextAttemptAt,
+      leaseOwner: null,
+      leaseExpiresAt: null,
+    })
+    .where(
+      and(
+        eq(deliveries.id, input.deliveryId),
+        eq(deliveries.status, 'in_flight'),
+        eq(deliveries.leaseOwner, input.workerId),
+      ),
+    )
+    .returning({ id: deliveries.id });
+
+  return rows.length > 0;
+}
+
 export interface RecoverExpiredLeasesInput {
   now: Date;
   limit: number;

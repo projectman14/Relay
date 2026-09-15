@@ -104,6 +104,19 @@ function makeExecutor(
     sendRequestFn: vi.fn().mockResolvedValue(successResult()),
     recordOutcomeFn: vi.fn().mockResolvedValue({ attemptId: 'attempt-1', ownershipRetained: true }),
     scheduleDeliveryFn: vi.fn().mockResolvedValue(undefined),
+    releaseLeaseFn: vi.fn().mockResolvedValue(true),
+    checkAdmissionFn: vi
+      .fn()
+      .mockResolvedValue({ allowed: true, concurrencyToken: 'token-1', circuitProbeToken: null }),
+    releaseAdmissionFn: vi.fn().mockResolvedValue(undefined),
+    concurrencySlotLeaseMs: 30_000,
+    rateLimitBurstMultiplier: 1,
+    rateLimitBucketTtlSeconds: 3600,
+    circuitFailureThreshold: 5,
+    circuitCooldownMs: 60_000,
+    circuitProbeLeaseMs: 30_000,
+    circuitStateTtlSeconds: 604_800,
+    admissionRetryDelayMs: 2_000,
   };
 
   const merged = { ...defaults, ...overrides } as unknown as DeliveryExecutorOptions &
@@ -122,6 +135,9 @@ function makeExecutor(
     sendRequestFn: merged.sendRequestFn,
     recordOutcomeFn: merged.recordOutcomeFn,
     scheduleDeliveryFn: merged.scheduleDeliveryFn,
+    releaseLeaseFn: merged.releaseLeaseFn,
+    checkAdmissionFn: merged.checkAdmissionFn,
+    releaseAdmissionFn: merged.releaseAdmissionFn,
   };
 }
 
@@ -326,5 +342,133 @@ describe('createDeliveryExecutor', () => {
 
     expect(sendRequestFn).not.toHaveBeenCalled();
     expect(recordOutcomeFn).not.toHaveBeenCalled();
+  });
+
+  describe('destination admission', () => {
+    it.each(['circuit_open', 'rate_limited', 'concurrency_full'] as const)(
+      'never executes HTTP, never records an attempt, and releases the lease on %s rejection',
+      async (reason) => {
+        const { executor, sendRequestFn, recordOutcomeFn, releaseLeaseFn, scheduleDeliveryFn } =
+          makeExecutor({
+            checkAdmissionFn: vi
+              .fn()
+              .mockResolvedValue({ allowed: false, reason, retryAfterMs: 1234 }) as never,
+          });
+        const delivery = makeDelivery();
+
+        await executor(delivery, { renew: () => Promise.resolve(true) });
+
+        expect(sendRequestFn).not.toHaveBeenCalled();
+        expect(recordOutcomeFn).not.toHaveBeenCalled();
+        expect(releaseLeaseFn).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ deliveryId: delivery.id, workerId: 'worker-1' }),
+        );
+        const releaseCall = releaseLeaseFn.mock.calls[0]?.[1] as { nextAttemptAt: Date };
+        expect(releaseCall.nextAttemptAt.getTime()).toBe(
+          new Date('2026-01-01T00:00:10Z').getTime() + 1234,
+        );
+        expect(scheduleDeliveryFn).toHaveBeenCalledWith(
+          expect.anything(),
+          delivery.id,
+          releaseCall.nextAttemptAt,
+        );
+
+        const attempts = await metrics.deliveryAttemptsTotal.get();
+        expect(attempts.values[0]?.value ?? 0).toBe(0);
+      },
+    );
+
+    it('does not reschedule into Redis if the lease was already lost by the time admission was rejected', async () => {
+      const { executor, scheduleDeliveryFn } = makeExecutor({
+        checkAdmissionFn: vi.fn().mockResolvedValue({
+          allowed: false,
+          reason: 'concurrency_full',
+          retryAfterMs: 1000,
+        }) as never,
+        releaseLeaseFn: vi.fn().mockResolvedValue(false) as never,
+      });
+
+      await executor(makeDelivery(), { renew: () => Promise.resolve(true) });
+
+      expect(scheduleDeliveryFn).not.toHaveBeenCalled();
+    });
+
+    it('fails closed (reschedules, never executes) if the admission check itself throws', async () => {
+      const { executor, sendRequestFn, releaseLeaseFn } = makeExecutor({
+        checkAdmissionFn: vi.fn().mockRejectedValue(new Error('redis unavailable')) as never,
+      });
+
+      await executor(makeDelivery(), { renew: () => Promise.resolve(true) });
+
+      expect(sendRequestFn).not.toHaveBeenCalled();
+      expect(releaseLeaseFn).toHaveBeenCalled();
+    });
+
+    it('always releases admission (concurrency slot) after execution, mapping outcome to a circuit signal', async () => {
+      const { executor, releaseAdmissionFn } = makeExecutor({
+        sendRequestFn: vi.fn().mockResolvedValue(successResult({ statusCode: 200 })) as never,
+      });
+
+      await executor(makeDelivery(), { renew: () => Promise.resolve(true) });
+
+      expect(releaseAdmissionFn).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        'destination-1',
+        expect.objectContaining({ concurrencyToken: 'token-1' }),
+        'success',
+      );
+    });
+
+    it('maps a retryable failure to a circuit failure signal', async () => {
+      const { executor, releaseAdmissionFn } = makeExecutor({
+        sendRequestFn: vi.fn().mockResolvedValue(successResult({ statusCode: 503 })) as never,
+      });
+
+      await executor(makeDelivery(), { renew: () => Promise.resolve(true) });
+
+      expect(releaseAdmissionFn).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        'destination-1',
+        expect.anything(),
+        'failure',
+      );
+    });
+
+    it('maps a terminal (ordinary application) failure to a neutral circuit signal', async () => {
+      const { executor, releaseAdmissionFn } = makeExecutor({
+        sendRequestFn: vi.fn().mockResolvedValue(successResult({ statusCode: 400 })) as never,
+      });
+
+      await executor(makeDelivery(), { renew: () => Promise.resolve(true) });
+
+      expect(releaseAdmissionFn).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        'destination-1',
+        expect.anything(),
+        'neutral',
+      );
+    });
+
+    it('releases admission even when the outcome commit throws unexpectedly', async () => {
+      const { executor, releaseAdmissionFn } = makeExecutor({
+        recordOutcomeFn: vi.fn().mockRejectedValue(new Error('db down')) as never,
+      });
+
+      await expect(
+        executor(makeDelivery(), { renew: () => Promise.resolve(true) }),
+      ).rejects.toThrow('db down');
+
+      expect(releaseAdmissionFn).toHaveBeenCalled();
+    });
   });
 });
