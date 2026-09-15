@@ -13,6 +13,13 @@ export { closeDb, createDb, pingDb } from './client.js';
 export type { RelayDb, RelayDbConfig, RelayDbHandle } from './client.js';
 export * as schema from './schema.js';
 
+export type {
+  FindSchedulableDeliveriesInput,
+  SchedulableDelivery,
+  SchedulableDeliveryCursor,
+} from './queries/deliveries.js';
+export { findDeliveryStatuses, findSchedulableDeliveries } from './queries/deliveries.js';
+
 export type { DestinationRow } from './queries/destinations.js';
 export { listActiveDestinationsForSource } from './queries/destinations.js';
 
