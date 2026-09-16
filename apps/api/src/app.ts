@@ -6,10 +6,13 @@ import { pingRedis } from '@relay/redis';
 import Fastify, { type FastifyError } from 'fastify';
 import { randomUUID } from 'node:crypto';
 
+import { deliveriesPlugin } from './deliveries/route.js';
+import { dlqPlugin } from './dlq/route.js';
 import type { Env } from './env.js';
 import { errorEnvelope } from './http-errors.js';
 import { ingestionPlugin } from './ingestion/route.js';
 import { createLogger } from './logger.js';
+import { createManagementMetrics } from './management-metrics.js';
 import { createIngestMetrics } from './metrics.js';
 
 export interface AppDependencies {
@@ -20,9 +23,11 @@ export interface AppDependencies {
 
 /**
  * Builds the Fastify instance: infrastructure endpoints (`/healthz`,
- * `/readyz`, `/metrics`) plus webhook ingestion (`POST /in/:sourceId`).
- * The rest of the management API is a follow-up feature. See
- * docs/05-API.md.
+ * `/readyz`, `/metrics`), webhook ingestion (`POST /in/:sourceId`), and
+ * the operator recovery surface — delivery inspection, DLQ listing, and
+ * replay (docs/05-API.md "Deliveries", "DLQ", "Replay"). Sources/
+ * destinations/events CRUD and API-key issuance are still a follow-up
+ * feature.
  *
  * Return type is inferred rather than annotated as `FastifyInstance`: the
  * custom Pino `loggerInstance` narrows the instance's logger type beyond
@@ -52,6 +57,7 @@ export async function buildApp(deps: AppDependencies) {
   });
 
   const metrics = createIngestMetrics();
+  const managementMetrics = createManagementMetrics(metrics.registry);
 
   app.get('/healthz', () => {
     return { status: 'ok' };
@@ -88,6 +94,9 @@ export async function buildApp(deps: AppDependencies) {
       metrics,
     }),
   );
+
+  await app.register(deliveriesPlugin({ db: db.db, redis, metrics: managementMetrics }));
+  await app.register(dlqPlugin({ db: db.db, metrics: managementMetrics }));
 
   return app;
 }

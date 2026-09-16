@@ -32,7 +32,12 @@ Use real PostgreSQL:
 - event + delivery atomicity;
 - dedup unique constraint;
 - conditional lease acquisition;
-- replay idempotency;
+- replay idempotency — implemented (`packages/db/src/queries/replay.test.ts`):
+  same key twice, concurrent requests with the same key (a real 10-way
+  race), different keys, replay-of-replay root lineage, project-scoped
+  eligibility;
+- DLQ keyset pagination and filtering — implemented
+  (`packages/db/src/queries/inspection.test.ts`);
 - keyset pagination;
 - state constraints.
 
@@ -53,9 +58,13 @@ Run the actual Fastify application:
 - oversized body;
 - duplicate webhook;
 - database failure;
-- management auth;
-- authorization boundaries;
-- replay.
+- management auth — implemented (`apps/api/src/deliveries/route.integration.test.ts`,
+  `apps/api/src/dlq/route.integration.test.ts`): missing/invalid API key,
+  project-scoped access;
+- authorization boundaries — implemented: a delivery/payload/DLQ entry
+  belonging to another project returns the same `404` as nonexistent;
+- replay — implemented: eligibility, idempotency (including the
+  `Idempotency-Key`-required `400`), Redis-scheduling-failure recovery.
 
 ## E2E
 

@@ -85,6 +85,20 @@ Start with:
 8. scheduler lag;
 9. destination health/circuit state.
 
+`GET /api/v1/deliveries/:id`, `.../attempts`, and `.../payload`
+(docs/05-API.md) are the primary tools for this — no direct database
+access needed for routine inspection.
+
+## Recovering dead deliveries
+
+`GET /api/v1/dlq` lists deliveries an operator needs to act on
+(docs/04-DELIVERY-ENGINE.md "Dead letter queue"). `POST
+/api/v1/deliveries/:id/replay` creates a new delivery to retry it
+(docs/04-DELIVERY-ENGINE.md "Replay") — always send a stable
+`Idempotency-Key` per logical replay action (e.g. derived from the
+delivery ID and an operator-initiated timestamp/reason) so a retried or
+double-submitted replay request never creates duplicate deliveries.
+
 ## Data safety
 
 Never manually delete event/delivery rows to "unstick" work without understanding

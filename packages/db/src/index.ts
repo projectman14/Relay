@@ -58,3 +58,27 @@ export type {
   RecordAttemptOutcomeResult,
 } from './queries/execution.js';
 export { loadDeliveryExecutionContext, recordAttemptOutcome } from './queries/execution.js';
+
+export type { ApiKeyRow } from './queries/auth.js';
+export { findActiveApiKeyByHash, touchApiKeyLastUsed } from './queries/auth.js';
+
+export type {
+  ReplayDeliveryInput,
+  ReplayDeliveryResult,
+  ReplayEligibility,
+} from './queries/replay.js';
+export { replayDelivery } from './queries/replay.js';
+
+export type {
+  DlqCursor,
+  DlqEntry,
+  DeliveryDetail,
+  ListAttemptsInput,
+  ListDlqInput,
+} from './queries/inspection.js';
+export {
+  findDeliveryForProject,
+  getDeliveryEventPayload,
+  listAttemptsForDelivery,
+  listDlqEntries,
+} from './queries/inspection.js';
