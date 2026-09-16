@@ -148,10 +148,49 @@ further credentials for its own project; this is a documented limitation,
 not an oversight, since roles/RBAC are an explicit non-goal absent a
 concrete requirement.
 
+## WebSocket (ADR-012)
+
+`GET /api/v1/events/stream` authenticates with the exact same mechanism
+as every REST management endpoint (ADR-010/011) — there is no separate
+WebSocket credential check to keep in sync or accidentally weaken.
+
+Browsers cannot set an `Authorization` header on a WebSocket upgrade
+request. Rather than put the raw API key in a URL query parameter
+(recorded in access logs, proxy logs, and browser history), the
+no-header path requires the credential in the first WebSocket
+**message** instead, within a bounded timeout. The credential is present
+in server memory for the duration of one message handler, never logged,
+never echoed back, and never appears in any URL at any point.
+
+**Origin validation is not implemented, and is not a meaningful defense
+here even if it were.** Origin checks are a mitigation for
+cookie/session-based CSRF, where a browser automatically attaches
+ambient credentials to same-origin requests. This endpoint uses only an
+explicit bearer credential (header or first-message) that a malicious
+page cannot read or forge without already possessing the key — the same
+threat model as every other bearer-token REST endpoint in this API, none
+of which validate `Origin` either. Documented here explicitly so a
+future reviewer doesn't add Origin checking under the mistaken belief it
+closes a real gap.
+
+A connection is scoped to exactly one project, derived server-side from
+the credential — never from a client-supplied parameter. Connection
+attempts are rate limited by the same mechanism as REST authentication
+(ADR-011); per-project and total connection limits bound resource
+exhaustion from a single compromised or misbehaving key. See
+docs/05-API.md "WebSocket" for the full contract and ADR-012 for the
+design.
+
 ## Data exposure
 
 Inspection APIs should redact configured sensitive headers and avoid exposing
 secrets. Response bodies are truncated.
+
+WebSocket delivery events never include signing secrets, API keys,
+Authorization headers, cookies, the raw webhook payload, or unbounded
+response bodies (docs/05-API.md "WebSocket" "Event schema") — only
+bounded delivery-summary metadata. Detail requiring any of the above is
+fetched through the authenticated REST API.
 
 ## Logging
 

@@ -17,10 +17,19 @@ export interface NewDeliveryInput {
   completedAt: Date | null;
 }
 
+export type DeliveryInsertRow = typeof deliveries.$inferSelect;
+
 export interface IngestEventResult {
   event: EventRow;
   /** `true` when this webhook was already processed (same source + dedup_key). */
   duplicate: boolean;
+  /** The deliveries actually created by this call — empty on the
+   * duplicate path (no new rows; the original request's transaction
+   * already created them). Returned so callers can publish a
+   * `delivery.pending` WebSocket notification per delivery without a
+   * separate query (ADR-012) — this is the only consumer; the delivery
+   * state machine itself doesn't need these rows back. */
+  createdDeliveries: DeliveryInsertRow[];
 }
 
 /**
@@ -58,15 +67,19 @@ export async function ingestEvent(
 
     const newEvent = inserted[0];
     if (newEvent) {
+      let createdDeliveries: DeliveryInsertRow[] = [];
       if (input.deliveries.length > 0) {
-        await tx.insert(deliveries).values(
-          input.deliveries.map((delivery) => ({
-            eventId: newEvent.id,
-            ...delivery,
-          })),
-        );
+        createdDeliveries = await tx
+          .insert(deliveries)
+          .values(
+            input.deliveries.map((delivery) => ({
+              eventId: newEvent.id,
+              ...delivery,
+            })),
+          )
+          .returning();
       }
-      return { event: newEvent, duplicate: false };
+      return { event: newEvent, duplicate: false, createdDeliveries };
     }
 
     // Conflict path: only reachable when dedupKey is non-null (the partial
@@ -86,6 +99,6 @@ export async function ingestEvent(
       throw new Error('ingestEvent: conflict reported but no existing event found');
     }
 
-    return { event: existing, duplicate: true };
+    return { event: existing, duplicate: true, createdDeliveries: [] };
   });
 }

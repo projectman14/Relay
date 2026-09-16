@@ -27,6 +27,7 @@ export {
 } from './queries/destinations.js';
 
 export type {
+  DeliveryInsertRow,
   EventRow,
   IngestEventResult,
   NewDeliveryInput,

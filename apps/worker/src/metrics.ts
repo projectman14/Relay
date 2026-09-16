@@ -86,6 +86,13 @@ export interface SchedulerMetrics {
   destinationCircuitHalfOpenTotal: Counter;
   destinationCircuitTransitionsTotal: Counter<'transition'>;
   destinationAdmissionLatencySeconds: Histogram;
+  /** ADR-012 — this worker publishing a delivery lifecycle event to the
+   * WebSocket Redis channel. `apps/api` has its own equal-named producer
+   * counterparts (`apps/api/src/ws/metrics.ts`); both feed the same
+   * metric *names*, but each process registers its own `Registry`
+   * instance/`/metrics` endpoint, so there's no double-counting. */
+  websocketEventsPublishedTotal: Counter;
+  websocketPublishFailuresTotal: Counter;
 }
 
 export function createSchedulerMetrics(registry: Registry = new Registry()): SchedulerMetrics {
@@ -276,6 +283,18 @@ export function createSchedulerMetrics(registry: Registry = new Registry()): Sch
     registers: [registry],
   });
 
+  const websocketEventsPublishedTotal = new Counter({
+    name: 'relay_websocket_events_published_total',
+    help: 'Total delivery lifecycle events successfully published to the Redis pub/sub channel.',
+    registers: [registry],
+  });
+
+  const websocketPublishFailuresTotal = new Counter({
+    name: 'relay_websocket_publish_failures_total',
+    help: 'Total delivery lifecycle event publications that failed (Redis unavailable/errored).',
+    registers: [registry],
+  });
+
   return {
     registry,
     readyDeliveries,
@@ -307,5 +326,7 @@ export function createSchedulerMetrics(registry: Registry = new Registry()): Sch
     destinationCircuitHalfOpenTotal,
     destinationCircuitTransitionsTotal,
     destinationAdmissionLatencySeconds,
+    websocketEventsPublishedTotal,
+    websocketPublishFailuresTotal,
   };
 }

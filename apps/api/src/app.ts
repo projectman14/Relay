@@ -1,4 +1,5 @@
 import sensible from '@fastify/sensible';
+import websocketPlugin from '@fastify/websocket';
 import type { RelayDbHandle } from '@relay/db';
 import { pingDb } from '@relay/db';
 import type { Redis } from '@relay/redis';
@@ -16,11 +17,28 @@ import { ingestionPlugin } from './ingestion/route.js';
 import { createLogger } from './logger.js';
 import { createManagementMetrics } from './management-metrics.js';
 import { createIngestMetrics } from './metrics.js';
+import { createWsBroadcaster } from './ws/broadcaster.js';
+import { WsConnectionRegistry } from './ws/connection-registry.js';
+import { createWebSocketMetrics } from './ws/metrics.js';
+import { wsRoutePlugin } from './ws/route.js';
 
 export interface AppDependencies {
   env: Env;
   db: RelayDbHandle;
   redis: Redis;
+  /**
+   * A Redis connection used ONLY for `SUBSCRIBE` (ADR-012) — never the
+   * same client as `redis` above (see `packages/redis/src/
+   * event-subscriber.ts`'s doc comment). Optional: every production
+   * entrypoint (`index.ts`) supplies one, but many existing tests build
+   * an app that never exercises the WebSocket stream and don't need to
+   * provision a second connection just to satisfy this parameter — when
+   * omitted, the WebSocket endpoint still exists, still authenticates,
+   * and still tracks connections, it just never receives any events
+   * (an acceptable degradation, since the stream is best-effort by
+   * design either way).
+   */
+  wsRedisSubscriber?: Redis;
 }
 
 /**
@@ -50,6 +68,14 @@ export async function buildApp(deps: AppDependencies) {
 
   await app.register(sensible);
 
+  // Must be registered before any other route (including /healthz below)
+  // — @fastify/websocket's own requirement, so it can intercept upgrade
+  // requests across every route registered after it, including closing
+  // the connection cleanly on any route that isn't a websocket route.
+  await app.register(websocketPlugin, {
+    options: { maxPayload: env.WS_MAX_MESSAGE_BYTES },
+  });
+
   // Uncaught errors (framework errors, unexpected exceptions not already
   // handled by a route) never leak internals to the caller — see
   // docs/05-API.md "Conventions": "Never expose SQL errors, stack traces,
@@ -64,11 +90,23 @@ export async function buildApp(deps: AppDependencies) {
 
   const metrics = createIngestMetrics();
   const managementMetrics = createManagementMetrics(metrics.registry);
+  const wsMetrics = createWebSocketMetrics(metrics.registry);
   const authRateLimit: AuthRateLimitConfig = {
     ratePerSecond: env.AUTH_RATE_LIMIT_PER_SECOND,
     burstMultiplier: env.AUTH_RATE_LIMIT_BURST_MULTIPLIER,
     bucketTtlSeconds: env.AUTH_RATE_LIMIT_BUCKET_TTL_SECONDS,
   };
+
+  const wsRegistry = new WsConnectionRegistry(
+    app.log,
+    wsMetrics,
+    {
+      maxTotalConnections: env.WS_MAX_TOTAL_CONNECTIONS,
+      maxConnectionsPerProject: env.WS_MAX_CONNECTIONS_PER_PROJECT,
+    },
+    { intervalMs: env.WS_HEARTBEAT_INTERVAL_MS },
+    { maxBufferedBytes: env.WS_MAX_BUFFERED_BYTES },
+  );
 
   app.get('/healthz', () => {
     return { status: 'ok' };
@@ -103,16 +141,49 @@ export async function buildApp(deps: AppDependencies) {
       encryptionKey: env.ENCRYPTION_KEY,
       maxBodyBytes: env.INGEST_MAX_BODY_BYTES,
       metrics,
+      redis,
+      wsMetrics,
     }),
   );
 
   await app.register(
-    deliveriesPlugin({ db: db.db, redis, metrics: managementMetrics, authRateLimit }),
+    deliveriesPlugin({ db: db.db, redis, metrics: managementMetrics, authRateLimit, wsMetrics }),
   );
   await app.register(dlqPlugin({ db: db.db, redis, metrics: managementMetrics, authRateLimit }));
   await app.register(
     apiKeysPlugin({ db: db.db, redis, metrics: managementMetrics, authRateLimit }),
   );
+
+  await app.register(
+    wsRoutePlugin({
+      db: db.db,
+      redis,
+      metrics: wsMetrics,
+      authRateLimit,
+      registry: wsRegistry,
+      authTimeoutMs: env.WS_AUTH_TIMEOUT_MS,
+    }),
+  );
+
+  wsRegistry.startHeartbeat();
+
+  let broadcasterStarted = false;
+  if (deps.wsRedisSubscriber) {
+    const broadcaster = createWsBroadcaster(deps.wsRedisSubscriber, wsRegistry, wsMetrics, app.log);
+    await broadcaster.start();
+    broadcasterStarted = true;
+  }
+  if (!broadcasterStarted) {
+    app.log.warn(
+      'no wsRedisSubscriber provided — the WebSocket endpoint will accept connections but never receive events',
+    );
+  }
+
+  // eslint-disable-next-line @typescript-eslint/require-await
+  app.addHook('onClose', async () => {
+    wsRegistry.stopHeartbeat();
+    wsRegistry.closeAll();
+  });
 
   return app;
 }

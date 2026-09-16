@@ -54,3 +54,16 @@ export {
 } from './delivery/transitions.js';
 
 export { generateUlid } from './ulid.js';
+
+export {
+  createDeliveryEvent,
+  DELIVERY_EVENT_PROTOCOL_VERSION,
+  DELIVERY_EVENT_TYPES,
+  isValidDeliveryEvent,
+} from './events/delivery-events.js';
+export type {
+  DeliveryEvent,
+  DeliveryEventData,
+  DeliveryEventStatus,
+  DeliveryEventType,
+} from './events/delivery-events.js';

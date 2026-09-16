@@ -15,11 +15,18 @@
  * typed standalone.
  */
 
-import type { RelayDb } from '@relay/db';
+import { createDeliveryEvent } from '@relay/core';
+import type { DeliveryInsertRow, RelayDb } from '@relay/db';
+import type { Redis } from '@relay/redis';
 import type { FastifyPluginAsync } from 'fastify';
 
 import { errorEnvelope } from '../http-errors.js';
 import type { IngestMetrics } from '../metrics.js';
+import type { WebSocketMetrics } from '../ws/metrics.js';
+import {
+  publishDeliveryEventBestEffort,
+  type PublishWarnLogger,
+} from '../ws/publish-delivery-event.js';
 import { ingestWebhook, type RejectionReason } from './ingest-webhook.js';
 
 export interface IngestionRouteDependencies {
@@ -27,6 +34,8 @@ export interface IngestionRouteDependencies {
   encryptionKey: string;
   maxBodyBytes: number;
   metrics: IngestMetrics;
+  redis: Redis;
+  wsMetrics: WebSocketMetrics;
 }
 
 function statusForRejection(reason: RejectionReason): number {
@@ -38,6 +47,39 @@ function statusForRejection(reason: RejectionReason): number {
       return 401;
     case 'unverifiable_provider':
       return 500;
+  }
+}
+
+/** Fire-and-forget publish of one `delivery.pending` event per delivery
+ * just created by this ingest — see the call site's comment for why this
+ * is never awaited into the response path. */
+function publishIngestDeliveryEvents(
+  deps: IngestionRouteDependencies,
+  projectId: string,
+  createdDeliveries: DeliveryInsertRow[],
+  logger: PublishWarnLogger,
+): void {
+  const now = new Date();
+  for (const delivery of createdDeliveries) {
+    void publishDeliveryEventBestEffort(
+      deps.redis,
+      {
+        projectId,
+        event: createDeliveryEvent(
+          'delivery.pending',
+          {
+            id: delivery.id,
+            eventId: delivery.eventId,
+            destinationId: delivery.destinationId,
+            status: 'pending',
+            attemptCount: delivery.attemptCount,
+          },
+          now,
+        ),
+      },
+      deps.wsMetrics,
+      logger,
+    );
   }
 }
 
@@ -155,6 +197,21 @@ export function ingestionPlugin(deps: IngestionRouteDependencies): FastifyPlugin
           },
           'webhook ingested',
         );
+
+        // Fire-and-forget, deliberately never awaited: the ingest
+        // response's latency/success must never depend on Redis
+        // (docs/02-ARCHITECTURE.md "Ingest path") — this publishes
+        // AFTER the durable commit `outcome` above already proves
+        // happened, purely as a best-effort live notification
+        // (ADR-012). A duplicate has no new deliveries to announce.
+        if (outcome.kind === 'created') {
+          publishIngestDeliveryEvents(
+            deps,
+            outcome.projectId,
+            outcome.createdDeliveries,
+            request.log,
+          );
+        }
 
         return reply
           .code(outcome.kind === 'created' ? 201 : 200)

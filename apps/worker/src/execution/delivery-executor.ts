@@ -79,13 +79,41 @@
  * Redis on its own schedule. Redis is never part of the
  * correctness-critical outcome transaction (docs/04-DELIVERY-ENGINE.md
  * "Important crash window" / ADR-002).
+ *
+ * ## WebSocket live-event publication (ADR-012)
+ *
+ * This module is the centralized publication boundary for every
+ * WebSocket delivery-lifecycle event this worker ever emits:
+ * `delivery.in_flight` (published right here, after `loadContextFn`
+ * succeeds — the claim itself already committed in `claim-loop.ts`
+ * before `execute()` was ever called, so this is always "after the DB
+ * state change succeeded," never before), `delivery.pending` (both on a
+ * retryable-failure retry AND on an admission-rejection reschedule —
+ * both are genuine `in_flight -> pending` transitions), and
+ * `delivery.succeeded` / `delivery.failed` / `delivery.dead` (after
+ * `recordOutcomeFn` commits AND `ownershipRetained` is true — never
+ * published for an attempt whose delivery-state UPDATE didn't actually
+ * apply). Every publish is fire-and-forget (`void
+ * publishWorkerDeliveryEvent(...)`, never `await`ed) — unlike the
+ * `scheduleDeliveryFn` calls in this file, which ARE awaited (their
+ * failure still only logs and never rethrows, but the delivery pipeline
+ * genuinely benefits from Redis scheduling landing before this function
+ * returns). A WebSocket notification has no such benefit, and awaiting
+ * it would mean a slow/unreachable Redis directly adds latency to
+ * outbound delivery execution — exactly what this architecture must
+ * never allow (see the "Redis unavailability... does not corrupt
+ * delivery state" test, which timed out during development until this
+ * call became fire-and-forget).
  */
 
 import {
   classifyDeliveryResult,
+  createDeliveryEvent,
   DEFAULT_RETRY_POLICY,
   parseRetryAfter,
   recordAttemptResult,
+  type DeliveryEventStatus,
+  type DeliveryEventType,
   type DeliveryResult,
   type DeliverySnapshot,
   type RetryPolicy,
@@ -98,7 +126,7 @@ import {
   type DeliveryRow,
   type RelayDb,
 } from '@relay/db';
-import { scheduleDelivery, type Redis } from '@relay/redis';
+import { publishDeliveryEvent, scheduleDelivery, type Redis } from '@relay/redis';
 import type { Logger } from 'pino';
 
 import type { ExecuteClaimedDelivery } from '../claim/execution-placeholder.js';
@@ -188,6 +216,38 @@ const REJECTION_LOG_REASON: Record<AdmissionRejectionReason, string> = {
   concurrency_full: 'destination concurrency limit reached',
 };
 
+/** Best-effort WebSocket publish (ADR-012) — see module doc "WebSocket
+ * live-event publication". Never rethrown; the same try/catch + log
+ * posture as this file's `scheduleDeliveryFn` calls. */
+async function publishWorkerDeliveryEvent(
+  redis: Redis,
+  logger: Logger,
+  metrics: SchedulerMetrics,
+  projectId: string,
+  type: DeliveryEventType,
+  data: {
+    id: string;
+    eventId: string;
+    destinationId: string;
+    status: DeliveryEventStatus;
+    attemptCount: number;
+  },
+): Promise<void> {
+  try {
+    await publishDeliveryEvent(redis, {
+      projectId,
+      event: createDeliveryEvent(type, data, new Date()),
+    });
+    metrics.websocketEventsPublishedTotal.inc();
+  } catch (error) {
+    metrics.websocketPublishFailuresTotal.inc();
+    logger.warn(
+      { err: error, deliveryId: data.id, eventType: type },
+      'failed to publish websocket delivery event — delivery state is unaffected, clients may miss this notification',
+    );
+  }
+}
+
 export function createDeliveryExecutor(
   deps: DeliveryExecutorDependencies,
   logger: Logger,
@@ -212,6 +272,7 @@ export function createDeliveryExecutor(
 
   async function rescheduleAfterRejection(
     delivery: DeliveryRow,
+    projectId: string,
     retryAfterMs: number,
     logFields: Record<string, unknown>,
   ): Promise<void> {
@@ -250,6 +311,14 @@ export function createDeliveryExecutor(
         'failed to mirror admission-rejection reschedule into Redis — reconciliation will recover it',
       );
     }
+
+    void publishWorkerDeliveryEvent(deps.redis, logger, metrics, projectId, 'delivery.pending', {
+      id: delivery.id,
+      eventId: delivery.eventId,
+      destinationId: delivery.destinationId,
+      status: 'pending',
+      attemptCount: delivery.attemptCount,
+    });
   }
 
   return async function execute(delivery: DeliveryRow): Promise<void> {
@@ -262,6 +331,25 @@ export function createDeliveryExecutor(
       logger.error({ deliveryId: delivery.id }, 'claimed delivery has no execution context');
       return;
     }
+
+    // The authoritative PENDING -> IN_FLIGHT claim already committed in
+    // `claim-loop.ts` before `execute()` was ever invoked — this is
+    // always "after the DB state change succeeded" (module doc "WebSocket
+    // live-event publication").
+    void publishWorkerDeliveryEvent(
+      deps.redis,
+      logger,
+      metrics,
+      context.destination.projectId,
+      'delivery.in_flight',
+      {
+        id: delivery.id,
+        eventId: delivery.eventId,
+        destinationId: delivery.destinationId,
+        status: 'in_flight',
+        attemptCount: delivery.attemptCount,
+      },
+    );
 
     let admission;
     try {
@@ -278,9 +366,12 @@ export function createDeliveryExecutor(
         { err: error, deliveryId: delivery.id },
         'destination admission check failed — failing closed and rescheduling',
       );
-      await rescheduleAfterRejection(delivery, admissionOptions.admissionRetryDelayMs, {
-        reason: 'admission_check_error',
-      });
+      await rescheduleAfterRejection(
+        delivery,
+        context.destination.projectId,
+        admissionOptions.admissionRetryDelayMs,
+        { reason: 'admission_check_error' },
+      );
       return;
     }
 
@@ -289,9 +380,14 @@ export function createDeliveryExecutor(
         { deliveryId: delivery.id, reason: admission.reason },
         REJECTION_LOG_REASON[admission.reason],
       );
-      await rescheduleAfterRejection(delivery, admission.retryAfterMs, {
-        reason: admission.reason,
-      });
+      await rescheduleAfterRejection(
+        delivery,
+        context.destination.projectId,
+        admission.retryAfterMs,
+        {
+          reason: admission.reason,
+        },
+      );
       return;
     }
 
@@ -352,6 +448,14 @@ export function createDeliveryExecutor(
         random: options.random,
       });
 
+      // `recordAttemptResult` only ever produces one of these four
+      // statuses from an `in_flight` snapshot for a classified HTTP
+      // outcome (never 'paused', which is a distinct circuit-open
+      // transition this module never applies) — narrowed once here for
+      // both the DB write below and the WebSocket event after it.
+      const newTerminalOrPendingStatus = newSnapshot.status as
+        'succeeded' | 'failed' | 'pending' | 'dead';
+
       let result;
       try {
         result = await recordOutcomeFn(deps.db, {
@@ -365,7 +469,7 @@ export function createDeliveryExecutor(
           responseBody: httpResult.kind === 'response' ? httpResult.body : null,
           responseBodyTruncated: httpResult.kind === 'response' ? httpResult.bodyTruncated : false,
           error: toAttemptError(httpResult),
-          newStatus: newSnapshot.status as 'succeeded' | 'failed' | 'pending' | 'dead',
+          newStatus: newTerminalOrPendingStatus,
           newAttemptCount: newSnapshot.attemptCount,
           newNextAttemptAt: newSnapshot.nextAttemptAt,
           newCompletedAt: newSnapshot.completedAt,
@@ -392,6 +496,25 @@ export function createDeliveryExecutor(
       }
 
       recordOutcomeMetrics(metrics, outcome.kind, newSnapshot.status);
+
+      // newSnapshot.status is never 'in_flight' here (every classified
+      // outcome moves the delivery away from in_flight) — succeeded,
+      // failed, dead, or pending (a retry), each a real committed
+      // transition (module doc "WebSocket live-event publication").
+      void publishWorkerDeliveryEvent(
+        deps.redis,
+        logger,
+        metrics,
+        context.destination.projectId,
+        `delivery.${newTerminalOrPendingStatus}`,
+        {
+          id: delivery.id,
+          eventId: delivery.eventId,
+          destinationId: delivery.destinationId,
+          status: newTerminalOrPendingStatus,
+          attemptCount: newSnapshot.attemptCount,
+        },
+      );
 
       if (newSnapshot.status === 'pending' && newSnapshot.nextAttemptAt) {
         try {

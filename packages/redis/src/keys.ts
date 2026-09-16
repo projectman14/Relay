@@ -71,3 +71,23 @@ export function destinationCircuitProbeKey(destinationId: string): string {
 export function authRateLimitKey(identifier: string): string {
   return `relay:auth:ratelimit:${identifier}`;
 }
+
+/**
+ * The single Redis pub/sub channel every delivery lifecycle notification
+ * is published to (ADR-012). One global channel, not one per project:
+ * the broadcaster (one process-wide subscriber connection per API
+ * instance — see `event-subscriber.ts`) filters by the envelope's
+ * `projectId` in-process rather than subscribing to a dynamic,
+ * client-influenced set of channels. This keeps subscription count O(1)
+ * regardless of how many projects or connections exist, and means a
+ * client can never cause the server to SUBSCRIBE/UNSUBSCRIBE to arbitrary
+ * channel names — there is exactly one channel name, and it is never
+ * derived from client input.
+ *
+ * This is coordination/notification state only (ADR-002): nothing
+ * published here is ever read back to make a correctness decision, and
+ * losing a message (no subscriber, Redis restart, a slow consumer) is an
+ * accepted, documented property of a live notification channel, not a
+ * durability bug.
+ */
+export const DELIVERY_EVENTS_CHANNEL = 'relay:events';

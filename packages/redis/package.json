@@ -19,6 +19,7 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
+    "@relay/core": "workspace:^",
     "ioredis": "^5.4.2"
   },
   "devDependencies": {

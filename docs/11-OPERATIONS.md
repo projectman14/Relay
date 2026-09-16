@@ -18,6 +18,15 @@ API:
 - `AUTH_RATE_LIMIT_PER_SECOND` / `AUTH_RATE_LIMIT_BURST_MULTIPLIER` /
   `AUTH_RATE_LIMIT_BUCKET_TTL_SECONDS` — authentication rate-limit
   tuning (ADR-011); conservative defaults ship out of the box.
+- `WS_HEARTBEAT_INTERVAL_MS` (default 30s), `WS_AUTH_TIMEOUT_MS`
+  (default 5s), `WS_MAX_CONNECTIONS_PER_PROJECT` (default 50),
+  `WS_MAX_TOTAL_CONNECTIONS` (default 500), `WS_MAX_BUFFERED_BYTES`
+  (default 1 MiB), `WS_MAX_MESSAGE_BYTES` (default 4 KiB) — WebSocket
+  live-event stream tuning (ADR-012); see docs/05-API.md "WebSocket".
+  A production deployment with more than one API instance must point
+  every instance at the same Redis for cross-instance event propagation
+  to work — no additional configuration beyond the existing `REDIS_URL`
+  is required for this.
 
 Worker:
 - database;
@@ -79,6 +88,20 @@ Expected:
 - pending work is recovered;
 - duplicate delivery is possible if the destination received the request before
   the crash.
+
+### WebSocket / Redis pub/sub unavailable
+
+Expected (ADR-012):
+- ingestion, delivery execution, retries, DLQ, and replay all continue
+  completely unaffected;
+- connected WebSocket clients stop receiving live events;
+- new connection attempts still succeed (authentication does not depend
+  on the pub/sub channel), but receive no events until Redis pub/sub
+  recovers;
+- once Redis recovers, newly published events resume flowing — there is
+  no backlog/replay of what was missed during the outage; a client
+  should refresh from REST (`GET /api/v1/deliveries/:id` etc.) to pick
+  up any state changes it missed.
 
 ### Compromised or leaked management API key
 

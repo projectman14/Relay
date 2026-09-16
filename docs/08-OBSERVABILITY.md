@@ -78,11 +78,33 @@ never a key id, prefix, hash, or IP address:
   revoked from expired, matching the uniform 401 response).
 - `relay_authentication_rate_limited_total`
 
-### WebSocket
-- active connections;
-- broadcast batches;
-- messages;
-- dropped/coalesced notifications.
+### WebSocket (ADR-012)
+Implemented, bounded labels only (`reason` values are fixed small
+enums) — never a project id, delivery id, event id, API key, or URL:
+- `relay_websocket_connections_total` — connections accepted
+  (authenticated and registered).
+- `relay_websocket_active_connections` (gauge).
+- `relay_websocket_connections_rejected_total` (label: `reason` =
+  `unauthenticated` | `rate_limited` | `connection_limit_total` |
+  `connection_limit_project`).
+- `relay_websocket_events_published_total` — a producer (ingestion, the
+  delivery executor, replay) successfully publishing to the Redis
+  channel.
+- `relay_websocket_publish_failures_total` — a producer's publish
+  attempt failed (Redis unavailable/errored).
+- `relay_websocket_events_dropped_total` (label: `reason` =
+  `slow_consumer` | `send_error`) — the broadcaster could not forward an
+  event to one specific connection; distinct from publish failures.
+- `relay_websocket_disconnects_total` (label: `reason` = `client_close`
+  | `heartbeat_timeout` | `slow_consumer` | `server_shutdown` |
+  `auth_timeout` | `error`).
+- `relay_websocket_broadcast_duration_seconds` — time to fan out one
+  Redis pub/sub message to all matching local connections.
+
+`apps/worker` registers its own `relay_websocket_events_published_total`
+/ `relay_websocket_publish_failures_total` under the same names (its own
+`/metrics` endpoint, own `Registry` instance — no double-counting across
+processes).
 
 ### Runtime
 - process memory;
