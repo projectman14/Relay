@@ -245,11 +245,22 @@ describe('destination concurrency isolation (end-to-end)', () => {
     const url = await listen((req, res) => {
       concurrent++;
       maxConcurrent = Math.max(maxConcurrent, concurrent);
+      // Each of the 50 executor calls does its own independent
+      // DB/Redis round-trips (load context, circuit/rate-limit/
+      // concurrency admission) before its HTTP request ever arrives
+      // here, so arrivals trickle in rather than landing atomically —
+      // more so under a loaded/jittery CI host than locally. The hold
+      // time needs enough margin over that arrival spread that the
+      // limit is reliably observed as actually reached (not just never
+      // exceeded, which `toBeLessThanOrEqual` below already covers on
+      // its own); 100ms was too tight and occasionally underCounted a
+      // slot that had already been released by the time a later
+      // arrival showed up.
       setTimeout(() => {
         concurrent--;
         res.writeHead(200);
         res.end();
-      }, 100);
+      }, 500);
     });
 
     const { project, source, destination } = await insertDestination({ url, maxConcurrency: 5 });
