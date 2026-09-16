@@ -22,6 +22,18 @@ const envSchema = z.object({
     .int()
     .positive()
     .default(1024 * 1024),
+  /** Governs Fastify's `trustProxy` (docs/06-SECURITY.md "Authentication
+   * rate limiting"): whether `request.ip` is resolved from
+   * `X-Forwarded-For`/`X-Real-IP`. Only enable this behind a deployment's
+   * own trusted reverse proxy — never on a directly-internet-facing
+   * instance, or any client can spoof its rate-limit identity. */
+  TRUST_PROXY: z.coerce.boolean().default(false),
+  /** Authentication rate limiting (ADR-011) — token-bucket parameters
+   * shared by both the `ip:` and `prefix:` dimensions (`apps/api/src/
+   * auth.ts`). Conservative dev-friendly defaults; tune per deployment. */
+  AUTH_RATE_LIMIT_PER_SECOND: z.coerce.number().positive().default(5),
+  AUTH_RATE_LIMIT_BURST_MULTIPLIER: z.coerce.number().positive().default(10),
+  AUTH_RATE_LIMIT_BUCKET_TTL_SECONDS: z.coerce.number().int().positive().default(300),
 });
 
 export type Env = z.infer<typeof envSchema>;

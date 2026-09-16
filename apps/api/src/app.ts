@@ -6,6 +6,8 @@ import { pingRedis } from '@relay/redis';
 import Fastify, { type FastifyError } from 'fastify';
 import { randomUUID } from 'node:crypto';
 
+import type { AuthRateLimitConfig } from './auth.js';
+import { apiKeysPlugin } from './api-keys/route.js';
 import { deliveriesPlugin } from './deliveries/route.js';
 import { dlqPlugin } from './dlq/route.js';
 import type { Env } from './env.js';
@@ -23,11 +25,11 @@ export interface AppDependencies {
 
 /**
  * Builds the Fastify instance: infrastructure endpoints (`/healthz`,
- * `/readyz`, `/metrics`), webhook ingestion (`POST /in/:sourceId`), and
- * the operator recovery surface — delivery inspection, DLQ listing, and
- * replay (docs/05-API.md "Deliveries", "DLQ", "Replay"). Sources/
- * destinations/events CRUD and API-key issuance are still a follow-up
- * feature.
+ * `/readyz`, `/metrics`), webhook ingestion (`POST /in/:sourceId`), the
+ * operator recovery surface — delivery inspection, DLQ listing, and
+ * replay (docs/05-API.md "Deliveries", "DLQ", "Replay") — and the
+ * management API-key lifecycle (docs/05-API.md "API keys", ADR-011).
+ * Sources/destinations/events CRUD are still a follow-up feature.
  *
  * Return type is inferred rather than annotated as `FastifyInstance`: the
  * custom Pino `loggerInstance` narrows the instance's logger type beyond
@@ -40,6 +42,10 @@ export async function buildApp(deps: AppDependencies) {
     loggerInstance: createLogger(env),
     genReqId: () => randomUUID(),
     bodyLimit: env.INGEST_MAX_BODY_BYTES,
+    // Only resolve `request.ip` from forwarded headers when the
+    // deployment explicitly opts in (env.ts's `TRUST_PROXY` doc) — never
+    // trust arbitrary forwarded headers by default (docs/06-SECURITY.md).
+    trustProxy: env.TRUST_PROXY,
   });
 
   await app.register(sensible);
@@ -58,6 +64,11 @@ export async function buildApp(deps: AppDependencies) {
 
   const metrics = createIngestMetrics();
   const managementMetrics = createManagementMetrics(metrics.registry);
+  const authRateLimit: AuthRateLimitConfig = {
+    ratePerSecond: env.AUTH_RATE_LIMIT_PER_SECOND,
+    burstMultiplier: env.AUTH_RATE_LIMIT_BURST_MULTIPLIER,
+    bucketTtlSeconds: env.AUTH_RATE_LIMIT_BUCKET_TTL_SECONDS,
+  };
 
   app.get('/healthz', () => {
     return { status: 'ok' };
@@ -95,8 +106,13 @@ export async function buildApp(deps: AppDependencies) {
     }),
   );
 
-  await app.register(deliveriesPlugin({ db: db.db, redis, metrics: managementMetrics }));
-  await app.register(dlqPlugin({ db: db.db, metrics: managementMetrics }));
+  await app.register(
+    deliveriesPlugin({ db: db.db, redis, metrics: managementMetrics, authRateLimit }),
+  );
+  await app.register(dlqPlugin({ db: db.db, redis, metrics: managementMetrics, authRateLimit }));
+  await app.register(
+    apiKeysPlugin({ db: db.db, redis, metrics: managementMetrics, authRateLimit }),
+  );
 
   return app;
 }

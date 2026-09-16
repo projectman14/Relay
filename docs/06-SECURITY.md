@@ -104,16 +104,49 @@ and signing algorithm are an open implementation decision, not yet specified.
 
 ## Authentication
 
-Management API keys should be:
-- high entropy;
-- stored hashed when possible;
-- shown only at creation time;
-- scoped where authorization requires it.
+Management API keys (ADR-010, ADR-011):
+- high entropy — 256 bits of CSPRNG randomness (`node:crypto`), never
+  `Math.random`, a UUID alone, or anything timestamp-derived;
+- stored hashed (`sha256`), never persisted in plaintext;
+- shown only at creation/rotation time — Relay cannot recover or
+  redisplay a plaintext key afterward;
+- scoped where authorization requires it (see Authorization below).
+
+A missing, malformed, unrecognized, revoked, or expired credential all
+produce the identical `401` — the response never reveals which case
+occurred.
+
+### Authentication rate limiting (ADR-011)
+
+Requests are rate limited on two independent Redis-coordinated token-bucket
+dimensions, checked before any hashing or database work:
+- source IP (bounds raw volume from one origin);
+- the credential's non-secret prefix, when parseable (bounds a
+  distributed brute-force against one specific key identity across many
+  IPs).
+
+Neither dimension is the raw key or its hash. Client IP is only trusted
+from a forwarded header when the deployment explicitly enables
+`TRUST_PROXY` behind its own reverse proxy — never by default, since an
+untrusted forwarded header lets a caller spoof its rate-limit identity.
+
+This check fails **open** if Redis is unavailable (unlike destination
+admission's fail-closed policy, ADR-009) — it is abuse-prevention
+defense-in-depth, not a correctness invariant, and failing closed would
+lock operators out of the management API during the exact kind of
+incident where they need it. See ADR-011 for the full rationale.
 
 ## Authorization
 
 Every management resource access must be scoped to the authenticated project.
 Never accept an object ID as proof of ownership.
+
+Any authenticated key may create, list, revoke, or rotate any other key
+belonging to the same project, including itself — there is no
+role/admin separation (ADR-011). A compromised key can therefore mint
+further credentials for its own project; this is a documented limitation,
+not an oversight, since roles/RBAC are an explicit non-goal absent a
+concrete requirement.
 
 ## Data exposure
 
@@ -133,9 +166,13 @@ Default logs contain:
 Default logs do not contain:
 - raw payload;
 - signing secret;
-- API key;
+- API key (plaintext or hash);
 - Authorization;
 - Cookie.
+
+API key lifecycle actions (create/revoke/rotate) are structured audit
+logs: action, outcome, subject key id, project id, and the acting key id
+— never the plaintext secret or hash (ADR-011).
 
 ## Security assumptions
 

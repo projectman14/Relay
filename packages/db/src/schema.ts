@@ -65,23 +65,37 @@ export const projects = pgTable('projects', {
 });
 
 /**
- * Management API credential — docs/06-SECURITY.md "Authentication":
- * "Management API keys should be: high entropy; stored hashed when
- * possible; shown only at creation time; scoped where authorization
- * requires it." This is the minimal primitive the management API
- * (docs/05-API.md) needs to authenticate a bearer credential and derive
- * its owning project; key issuance/rotation/revocation endpoints are a
- * separate, not-yet-built management surface — this table only supports
- * lookup, not lifecycle management yet.
+ * Management API credential — docs/06-SECURITY.md "Authentication",
+ * ADR-010, ADR-011 (key lifecycle). Full lifecycle (create/list/revoke/
+ * rotate) is implemented — see `apps/api/src/api-keys/route.ts` and
+ * `packages/db/src/queries/auth.ts`.
  *
  * `keyHash` is `sha256(rawKey)` hex — the raw key is itself a
  * high-entropy random token (not a low-entropy secret an attacker could
  * feasibly brute-force offline even from the hash), so a fast
  * deterministic hash is appropriate here (unlike a user password, which
- * would need a slow KDF). The raw key is never persisted.
- * `keyPrefix` (a short, non-secret slice of the raw key) lets an operator
- * identify a key in logs/UI without ever storing or displaying the full
- * secret again after creation.
+ * would need a slow KDF). The raw key is NEVER persisted, anywhere,
+ * under any encrypted form — this is a credential-management invariant,
+ * not merely a convention: once the creation response is sent, Relay
+ * cannot recover or redisplay the full secret. `keyPrefix` (a short,
+ * non-secret slice of the raw key, generated separately from the secret
+ * portion — see `apps/api/src/key-format.ts`) lets an operator identify
+ * a key in logs/UI without ever storing or displaying the full secret
+ * again after creation, and doubles as a pre-hash rate-limiting
+ * dimension (ADR-011).
+ *
+ * `expiresAt`: `NULL` means no expiration (valid until revoked).
+ * Boundary: `expires_at <= now()` is expired (see
+ * `findActiveApiKeyByHash`) — expiring exactly "now" is treated as
+ * already expired, not as one last valid instant.
+ *
+ * `rotatedTo`: set on the OLD key when `POST /api-keys/:id/rotate`
+ * creates a replacement — a one-way pointer (mirrors
+ * `deliveries.replayedFrom`'s self-reference pattern) from old to new,
+ * for audit/inspection. Rotation does NOT revoke the old key
+ * automatically (ADR-011) — `revokedAt` on the old key stays whatever it
+ * already was; an operator revokes it separately once the new key is
+ * deployed.
  */
 export const apiKeys = pgTable(
   'api_keys',
@@ -94,12 +108,24 @@ export const apiKeys = pgTable(
     keyHash: text('key_hash').notNull(),
     keyPrefix: text('key_prefix').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
     lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    rotatedTo: uuid('rotated_to').references((): AnyPgColumn => apiKeys.id, {
+      onDelete: 'restrict',
+    }),
   },
   (table) => [
     uniqueIndex('api_keys_key_hash_unique').on(table.keyHash),
     index('api_keys_project_id_idx').on(table.projectId),
+    // Authentication's hot-path lookup filters `key_hash = ? AND
+    // revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())`
+    // — the unique index on key_hash alone already makes that lookup a
+    // single-row indexed fetch, so no additional index is needed purely
+    // for authentication. This one instead supports `GET /api/v1/api-keys`
+    // listing (docs/05-API.md): keyset-paginated per project, newest
+    // first.
+    index('api_keys_project_created_at_idx').on(table.projectId, table.createdAt),
   ],
 );
 

@@ -10,6 +10,14 @@ API:
 - database configuration;
 - authentication configuration;
 - encryption key where secrets require it.
+- `TRUST_PROXY` — only enable behind a deployment's own trusted reverse
+  proxy; governs whether `request.ip` (used for authentication rate
+  limiting, ADR-011) trusts `X-Forwarded-For`. Left `false`, a directly
+  internet-facing instance never trusts a client-supplied header for its
+  rate-limit identity.
+- `AUTH_RATE_LIMIT_PER_SECOND` / `AUTH_RATE_LIMIT_BURST_MULTIPLIER` /
+  `AUTH_RATE_LIMIT_BUCKET_TTL_SECONDS` — authentication rate-limit
+  tuning (ADR-011); conservative defaults ship out of the box.
 
 Worker:
 - database;
@@ -71,6 +79,21 @@ Expected:
 - pending work is recovered;
 - duplicate delivery is possible if the destination received the request before
   the crash.
+
+### Compromised or leaked management API key
+
+1. `POST /api/v1/api-keys/:id/revoke` immediately — takes effect on the
+   very next request with that key (no caching/staleness window,
+   ADR-011).
+2. If the key is still needed for legitimate use, `POST
+   /api/v1/api-keys/:id/rotate` first to mint a replacement, migrate
+   callers, then revoke the old key once migration is confirmed (rotation
+   does not auto-revoke — see ADR-011 "Rotation semantics").
+3. Any other key on the same project could have minted additional keys
+   before the compromise was noticed — review `GET /api/v1/api-keys` for
+   unexpected entries. There is no role separation (ADR-011), so a
+   compromised key is a project-wide credential-management concern, not
+   contained to itself.
 
 ## Debugging workflow
 

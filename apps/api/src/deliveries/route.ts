@@ -4,7 +4,8 @@
  * plugin (same pattern as `ingestion/route.ts`).
  *
  * Every route here requires an authenticated API key
- * (`authenticateApiKey`) and every query is project-scoped through it —
+ * (`requireAuth`/`authenticateApiKey`) and every query is project-scoped
+ * through it —
  * see `@relay/db`'s `findDeliveryForProject`/`listDlqEntries`/etc., which
  * make "belongs to another project" and "doesn't exist" the same
  * (`null`) result, so this layer never has to remember to check
@@ -19,19 +20,21 @@ import {
   type RelayDb,
 } from '@relay/db';
 import { scheduleDelivery, type Redis } from '@relay/redis';
-import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 
-import { authenticateApiKey } from '../auth.js';
+import type { AuthRateLimitConfig } from '../auth.js';
 import { errorEnvelope } from '../http-errors.js';
 import type { ManagementMetrics } from '../management-metrics.js';
 import { decodeCursor, encodeCursor } from '../pagination.js';
 import { redactSensitiveHeaders } from '../redact.js';
+import { requireAuth } from '../require-auth.js';
 
 export interface DeliveriesRouteDependencies {
   db: RelayDb;
   redis: Redis;
   metrics: ManagementMetrics;
+  authRateLimit: AuthRateLimitConfig;
 }
 
 const MAX_ATTEMPTS_PAGE_SIZE = 100;
@@ -49,21 +52,6 @@ const attemptsQuerySchema = z.object({
 
 interface DeliveryParams {
   deliveryId: string;
-}
-
-async function requireAuth(
-  db: RelayDb,
-  request: FastifyRequest,
-  reply: FastifyReply,
-): Promise<{ projectId: string; apiKeyId: string } | null> {
-  const auth = await authenticateApiKey(db, request.headers.authorization);
-  if (!auth) {
-    await reply
-      .code(401)
-      .send(errorEnvelope('UNAUTHENTICATED', 'missing or invalid API credential', request.id));
-    return null;
-  }
-  return auth;
 }
 
 function serializeAttempt(attempt: {
@@ -96,7 +84,7 @@ export function deliveriesPlugin(deps: DeliveriesRouteDependencies): FastifyPlug
     instance.get<{ Params: DeliveryParams }>(
       '/api/v1/deliveries/:deliveryId',
       async (request, reply) => {
-        const auth = await requireAuth(deps.db, request, reply);
+        const auth = await requireAuth(deps, deps.authRateLimit, request, reply);
         if (!auth) return;
 
         const detail = await findDeliveryForProject(deps.db, {
@@ -148,7 +136,7 @@ export function deliveriesPlugin(deps: DeliveriesRouteDependencies): FastifyPlug
     instance.get<{ Params: DeliveryParams; Querystring: unknown }>(
       '/api/v1/deliveries/:deliveryId/attempts',
       async (request, reply) => {
-        const auth = await requireAuth(deps.db, request, reply);
+        const auth = await requireAuth(deps, deps.authRateLimit, request, reply);
         if (!auth) return;
 
         const query = attemptsQuerySchema.safeParse(request.query);
@@ -185,7 +173,7 @@ export function deliveriesPlugin(deps: DeliveriesRouteDependencies): FastifyPlug
     instance.get<{ Params: DeliveryParams }>(
       '/api/v1/deliveries/:deliveryId/payload',
       async (request, reply) => {
-        const auth = await requireAuth(deps.db, request, reply);
+        const auth = await requireAuth(deps, deps.authRateLimit, request, reply);
         if (!auth) return;
 
         const payload = await getDeliveryEventPayload(deps.db, {
@@ -204,7 +192,7 @@ export function deliveriesPlugin(deps: DeliveriesRouteDependencies): FastifyPlug
     instance.post<{ Params: DeliveryParams }>(
       '/api/v1/deliveries/:deliveryId/replay',
       async (request, reply) => {
-        const auth = await requireAuth(deps.db, request, reply);
+        const auth = await requireAuth(deps, deps.authRateLimit, request, reply);
         if (!auth) return;
 
         const idempotencyKey = request.headers['idempotency-key'];

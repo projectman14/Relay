@@ -59,3 +59,15 @@ export function destinationCircuitKey(destinationId: string): string {
 export function destinationCircuitProbeKey(destinationId: string): string {
   return `relay:destination:${destinationId}:circuit:probe`;
 }
+
+/**
+ * HASH holding a management-API-authentication rate-limit bucket
+ * (ADR-011) — the same token-bucket mechanics as
+ * `destinationRateLimitKey`, reused under a distinct namespace so the two
+ * can never collide. `identifier` is a caller-derived dimension (e.g.
+ * `ip:<clientIp>` or `prefix:<keyPrefix>`) — never the raw presented
+ * credential or its full hash.
+ */
+export function authRateLimitKey(identifier: string): string {
+  return `relay:auth:ratelimit:${identifier}`;
+}

@@ -12,6 +12,7 @@ export { connectRedis, createRedisClient, disconnectRedis, pingRedis } from './c
 export type { RelayRedisConfig } from './client.js';
 
 export {
+  authRateLimitKey,
   destinationCircuitKey,
   destinationCircuitProbeKey,
   destinationConcurrencyKey,
@@ -42,6 +43,9 @@ export type {
   AdmitDestinationRateLimitInput,
   RateLimitAdmission,
 } from './destination-rate-limiter.js';
+
+export { admitAuthRateLimit } from './auth-rate-limiter.js';
+export type { AdmitAuthRateLimitInput } from './auth-rate-limiter.js';
 
 export {
   abortDestinationCircuitProbe,

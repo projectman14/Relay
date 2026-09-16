@@ -47,13 +47,16 @@ introduced — CLAUDE.md "Implementation discipline": the existing stack
 (Node's `crypto`, a unique-indexed Postgres column) already solves this.
 
 ## Consequences
-- No self-service key creation/rotation/revocation UI or API yet — an
-  operator (or a future PR) must insert `api_keys` rows directly.
-  `revoked_at` exists and is enforced at the query level so revocation is
-  at least *possible* today via a direct database update, even without an
-  endpoint.
+- ~~No self-service key creation/rotation/revocation UI or API yet — an
+  operator (or a future PR) must insert `api_keys` rows directly.~~
+  **Superseded by ADR-011**: `POST /api/v1/api-keys` (create), `GET
+  /api/v1/api-keys` (list), `.../revoke`, and `.../rotate` now exist.
+  Direct database provisioning remains possible but is no longer required.
 - A revoked or nonexistent key is indistinguishable to the caller (401
-  either way) — no information about key validity leaks.
-- This does not address rate limiting/abuse-prevention on the
+  either way) — no information about key validity leaks. ADR-011 extends
+  this uniformity to expired keys as well.
+- ~~This does not address rate limiting/abuse-prevention on the
   authentication endpoint itself (e.g. brute-force lockout) — out of scope
-  for this PR, worth revisiting alongside real key issuance.
+  for this PR, worth revisiting alongside real key issuance.~~
+  **Superseded by ADR-011**: Redis-coordinated authentication rate
+  limiting now exists.

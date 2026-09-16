@@ -54,6 +54,10 @@ function testEnv(overrides: Partial<Env> = {}): Env {
     REDIS_URL: 'unused-buildApp-takes-a-handle-directly',
     ENCRYPTION_KEY,
     INGEST_MAX_BODY_BYTES: 1024 * 1024,
+    TRUST_PROXY: false,
+    AUTH_RATE_LIMIT_PER_SECOND: 5,
+    AUTH_RATE_LIMIT_BURST_MULTIPLIER: 10,
+    AUTH_RATE_LIMIT_BUCKET_TTL_SECONDS: 300,
     ...overrides,
   };
 }

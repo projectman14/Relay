@@ -160,15 +160,70 @@ The server uses keyset predicates rather than OFFSET.
 
 Management endpoints use bearer API credentials (ADR-010): `Authorization:
 Bearer <key>`, checked against a hashed `api_keys` table, deriving the
-authenticated project server-side. A missing/invalid/revoked key returns
-`401` (indistinguishable from each other). Key issuance/rotation/
-revocation endpoints are not yet implemented — see ADR-010.
+authenticated project server-side. A missing/invalid/revoked/expired key
+all return the identical `401 UNAUTHENTICATED` — never distinguishable
+from each other. Authentication attempts are also rate limited
+(ADR-011); an exhausted bucket returns `429 RATE_LIMITED` with a
+`Retry-After` header (seconds).
 
 Every management query is scoped to the authenticated project. A resource
 belonging to a different project returns the same `404` as a nonexistent
-one — existence is never leaked across projects.
+one — existence is never leaked across projects. This applies to API-key
+management itself: one project's keys are never visible or operable from
+another project's key.
 
 Ingestion uses the source credential plus provider verification when configured.
+
+## API keys (ADR-011)
+
+Key format: `relay_<prefix>_<secret>` — `prefix` is a non-secret 12-char
+public identifier (safe to log/display); `secret` is 256 bits of
+`node:crypto` CSPRNG output. Only `sha256(rawKey)` is ever stored; the
+plaintext key is returned exactly once, in the response of `create` or
+`rotate`, and can never be recovered or redisplayed afterward.
+
+Any authenticated key can manage any key belonging to its own project
+(including itself) — there is no role/admin separation (see ADR-011 for
+why this is a deliberate, documented limitation rather than an
+oversight). Self-revocation is allowed.
+
+- `POST /api/v1/api-keys` — Body: `{ "name": "...", "expiresAt"?:
+  "<ISO-8601>" }`. The authenticated project is always derived from the
+  bearer key — a `projectId` in the body, if present, is ignored.
+  Returns `201`:
+  ```json
+  {
+    "id": "...",
+    "name": "...",
+    "key": "relay_...",
+    "keyPrefix": "...",
+    "expiresAt": null,
+    "createdAt": "2026-01-01T00:00:00Z"
+  }
+  ```
+  `key` is the plaintext credential — the only time it is ever returned.
+
+- `GET /api/v1/api-keys?limit=&cursor=` — Metadata only (`id`, `name`,
+  `keyPrefix`, `createdAt`, `expiresAt`, `revokedAt`, `lastUsedAt`,
+  `rotatedTo`, `status`), keyset-paginated (ADR-008), never `keyHash` or
+  a plaintext key. `status` is one of `active` / `revoked` / `expired`,
+  derived server-side from `revokedAt`/`expiresAt` at response time.
+
+- `POST /api/v1/api-keys/:id/revoke` — Idempotent: revoking an
+  already-revoked key returns `200` again with the original
+  `revokedAt`, not an error. `expires_at <= now` and `revoked_at IS NOT
+  NULL` are both enforced at the authentication query, so revocation
+  takes effect on the very next request with that key — no caching or
+  staleness window. Cross-project or nonexistent key IDs both return
+  `404`.
+
+- `POST /api/v1/api-keys/:id/rotate` — Creates a new key for the same
+  project and returns it (`201`, same shape as create). **The old key is
+  not revoked** — this is a grace-period rotation, not an atomic
+  cutover, so in-flight callers using the old key keep working until an
+  operator separately revokes it. The old key's metadata (`GET
+  /api/v1/api-keys`) shows `rotatedTo` pointing at the new key's id as a
+  signal to do so.
 
 ## WebSocket
 

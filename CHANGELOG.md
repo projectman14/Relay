@@ -414,6 +414,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   required, idempotent-repeat `200` vs first-call `201`, `409` for every
   non-eligible status, and Redis-scheduling-failure recovery proven
   against a real unreachable Redis).
+- Production-grade API-key lifecycle (ADR-011): `POST /api/v1/api-keys`
+  (create, returns the plaintext key exactly once), `GET
+  /api/v1/api-keys` (paginated metadata, never a hash or plaintext key),
+  `POST /api/v1/api-keys/:id/revoke` (idempotent, no physical delete,
+  self-revocation allowed), and `POST /api/v1/api-keys/:id/rotate`
+  (grace-period rotation — the old key stays active until separately
+  revoked). New `api_keys.expires_at` and `api_keys.rotated_to` columns
+  (migration `0004`), a new `api_keys_project_created_at_idx` index.
+  Structured audit logging (action/outcome/subject/actor, never a
+  secret) and new metrics: `relay_api_key_created_total`,
+  `relay_api_key_revoked_total`, `relay_api_key_rotated_total`.
+- Redis-coordinated authentication rate limiting (ADR-011), reusing PR
+  #8's token-bucket Lua script under a new key namespace: two
+  independent dimensions (source IP, and the credential's non-secret
+  prefix when parseable) so a single noisy source never blocks unrelated
+  valid traffic. Fails open on Redis unavailability, deliberately unlike
+  destination admission's fail-closed policy (ADR-009) — see ADR-011.
+  New `TRUST_PROXY`, `AUTH_RATE_LIMIT_PER_SECOND`,
+  `AUTH_RATE_LIMIT_BURST_MULTIPLIER`, `AUTH_RATE_LIMIT_BUCKET_TTL_SECONDS`
+  env vars; new `relay_authentication_rate_limited_total` and
+  `relay_authentication_failures_total{reason}` metrics.
+- 61 new tests: 18 in `packages/db/src/queries/auth.test.ts` (creation,
+  hash-lookup exclusion of revoked/expired, expiry boundary semantics,
+  listing/pagination, concurrent-revoke race safety), 5 in
+  `packages/redis/src/auth-rate-limiter.test.ts` (admission, per-bucket
+  isolation, burst/refill), 8 in `apps/api/src/key-format.test.ts`
+  (including a real bug caught in this PR: base64url's alphabet
+  legally includes `_`, so a naive `split('_')` intermittently failed to
+  extract the rate-limit prefix dimension — fixed with fixed-offset
+  slicing instead), and 25 in
+  `apps/api/src/api-keys/route.integration.test.ts` (real Fastify app +
+  real PostgreSQL + real Redis: create/list/revoke/rotate, cross-project
+  404s, self-revocation, idempotent revocation, uniform 401 across
+  unknown/revoked/expired, 429 with `Retry-After`, per-identifier
+  rate-limit isolation, and regression coverage proving a revoked key
+  loses access to delivery inspection/DLQ/api-key routes alike).
 
 ### Security
 
@@ -435,6 +471,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from inspection responses, destination signing secrets never returned,
   cross-project resource access returns a uniform `404` (never revealing
   that a resource exists in another project).
+- API-key lifecycle hardening (ADR-011): 256-bit CSPRNG secrets, one-time
+  plaintext display with no server-side recovery path, uniform `401`
+  across unknown/revoked/expired credentials, Redis-coordinated
+  authentication rate limiting that fails open (abuse-prevention only,
+  never a lockout risk during a Redis outage), and `TRUST_PROXY`
+  defaulting to `false` so client IP is never derived from an
+  unconditionally-trusted forwarded header.
 
 ### Architecture
 
@@ -470,6 +513,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ownership rather than introducing a new auth framework. Implements the
   authentication primitive only; key issuance/rotation/revocation
   endpoints are explicitly deferred (see the ADR's "Consequences").
+- ADR-011: API-key lifecycle and authentication rate limiting, superseding
+  ADR-010's deferred items. Rotation is a grace-period model (old key
+  stays active, `rotated_to` set) rather than an atomic cutover, chosen to
+  avoid breaking in-flight callers that haven't yet picked up a rotated
+  key. Authentication rate limiting reuses PR #8's token-bucket Lua
+  script under a new key namespace rather than writing a new one, and
+  deliberately fails open on Redis unavailability — the inverse of
+  ADR-009's fail-closed destination-admission policy — because it is
+  abuse-prevention defense-in-depth, not a correctness invariant, and
+  failing closed would lock operators out of the management API during a
+  Redis outage. Key-management authorization has no role system: any key
+  can manage any other key in its own project, a deliberate, documented
+  gap rather than an invented partial RBAC (see the ADR's "Consequences").
+  A real bug was caught and fixed during this PR's own test-writing: the
+  key-prefix rate-limit dimension used `split('_')` to parse
+  `relay_<prefix>_<secret>`, but base64url's alphabet legally includes
+  `_`, so a prefix or secret containing one silently broke extraction for
+  a meaningful fraction of generated keys — fixed with fixed-offset
+  slicing (`apps/api/src/key-format.ts`), covered by
+  `apps/api/src/key-format.test.ts`.
 - Replay idempotency (`replay_requests`, composite primary key on
   `(original_delivery_id, idempotency_key)`) reuses the exact
   `INSERT ... ON CONFLICT DO NOTHING` + transaction-rollback-on-conflict
