@@ -38,7 +38,7 @@ export interface ReplayDeliveryInput {
 export type ReplayDeliveryResult =
   | { outcome: 'not_found' }
   | { outcome: 'not_eligible'; currentStatus: string }
-  | { outcome: 'replayed'; delivery: DeliveryRow; idempotent: boolean };
+  | { outcome: 'replayed'; delivery: DeliveryRow; idempotent: boolean; sourceId: string };
 
 /**
  * Creates a new replay delivery for `originalDeliveryId`, atomically and
@@ -69,7 +69,11 @@ export async function replayDelivery(
   try {
     return await db.transaction(async (tx) => {
       const [original] = await tx
-        .select({ delivery: deliveries, eventProjectId: events.projectId })
+        .select({
+          delivery: deliveries,
+          eventProjectId: events.projectId,
+          eventSourceId: events.sourceId,
+        })
         .from(deliveries)
         .innerJoin(events, eq(events.id, deliveries.eventId))
         .where(
@@ -118,7 +122,12 @@ export async function replayDelivery(
         .returning();
 
       if (inserted.length > 0) {
-        return { outcome: 'replayed' as const, delivery: newDelivery!, idempotent: false };
+        return {
+          outcome: 'replayed' as const,
+          delivery: newDelivery!,
+          idempotent: false,
+          sourceId: original.eventSourceId,
+        };
       }
 
       // Conflict: someone else already replayed this (delivery, key)
@@ -136,7 +145,12 @@ export async function replayDelivery(
         // fail closed rather than fabricate a result.
         throw new Error('replay idempotency conflict but no existing row found');
       }
-      return { outcome: 'replayed', delivery: existing, idempotent: true };
+      return {
+        outcome: 'replayed',
+        delivery: existing.delivery,
+        idempotent: true,
+        sourceId: existing.sourceId,
+      };
     }
     throw error;
   }
@@ -148,11 +162,12 @@ async function findExistingReplay(
   db: RelayDb,
   originalDeliveryId: string,
   idempotencyKey: string,
-): Promise<DeliveryRow | null> {
+): Promise<{ delivery: DeliveryRow; sourceId: string } | null> {
   const rows = await db
-    .select({ delivery: deliveries })
+    .select({ delivery: deliveries, sourceId: events.sourceId })
     .from(replayRequests)
     .innerJoin(deliveries, eq(deliveries.id, replayRequests.replayDeliveryId))
+    .innerJoin(events, eq(events.id, deliveries.eventId))
     .where(
       and(
         eq(replayRequests.originalDeliveryId, originalDeliveryId),
@@ -160,7 +175,7 @@ async function findExistingReplay(
       ),
     )
     .limit(1);
-  return rows[0]?.delivery ?? null;
+  return rows[0] ?? null;
 }
 
 export type { DeliveryRow };

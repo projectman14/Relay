@@ -18,6 +18,17 @@
  * parse, and it's the same delivery-summary shape already returned by the
  * REST inspection endpoints (`GET /api/v1/deliveries/:id`), so an operator
  * UI can reuse one type for both.
+ *
+ * `sourceId` (packages/cli's `relay listen <source-id>`, docs/05-API.md
+ * "WebSocket"): the WebSocket stream is project-scoped, not
+ * source-scoped — a connection receives every event for its project.
+ * A consumer that only cares about one source (the CLI's primary use
+ * case) needs to filter locally, which requires the source identity to
+ * be present on the event itself. This is the smallest change that
+ * enables that: every delivery traces back to exactly one immutable
+ * `events` row, which has always had a `sourceId` (`docs/03-DATA-MODEL.md`
+ * "events") — this field surfaces that existing, already-durable fact,
+ * not a new concept.
  */
 
 export const DELIVERY_EVENT_PROTOCOL_VERSION = 1;
@@ -41,6 +52,9 @@ export type DeliveryEventStatus = 'pending' | 'in_flight' | 'succeeded' | 'faile
 export interface DeliveryEventData {
   id: string;
   eventId: string;
+  /** The inbound source (`sources.id`) the underlying webhook event was
+   * ingested from — see module doc. */
+  sourceId: string;
   destinationId: string;
   status: DeliveryEventStatus;
   attemptCount: number;
@@ -100,6 +114,7 @@ export function isValidDeliveryEvent(value: unknown): value is DeliveryEvent {
   const d = data as Record<string, unknown>;
   if (typeof d.id !== 'string') return false;
   if (typeof d.eventId !== 'string') return false;
+  if (typeof d.sourceId !== 'string') return false;
   if (typeof d.destinationId !== 'string') return false;
   if (!isDeliveryEventStatus(d.status)) return false;
   if (typeof d.attemptCount !== 'number') return false;

@@ -306,6 +306,7 @@ A stable, versioned envelope:
   "data": {
     "id": "...",
     "eventId": "...",
+    "sourceId": "...",
     "destinationId": "...",
     "status": "succeeded",
     "attemptCount": 1
@@ -325,6 +326,7 @@ delivery's ID):
   "data": {
     "id": "del_new",
     "eventId": "...",
+    "sourceId": "...",
     "destinationId": "...",
     "status": "pending",
     "attemptCount": 0,
@@ -332,6 +334,11 @@ delivery's ID):
   }
 }
 ```
+
+`sourceId` (ADR-013) identifies which inbound source the underlying
+webhook event was ingested from — added specifically so a client can
+filter a project-scoped stream down to one source (`packages/cli`'s
+`relay listen <source-id>`) without a second, source-scoped endpoint.
 
 Payload details (headers, response bodies, the raw webhook payload) are
 never included — fetch those through the authenticated REST API
@@ -345,6 +352,27 @@ A connection receives every event for its authenticated project — there
 is no per-destination, per-source, or per-event-type filter. A future
 dashboard can filter client-side; this avoids a second authorization
 surface.
+
+## CLI (`relay listen`) (ADR-013)
+
+`packages/cli`'s primary workflow:
+
+```bash
+relay listen <source-id> \
+  --forward-to http://localhost:3000/webhook \
+  --api-key relay_xxx \
+  --relay-url http://localhost:8080
+```
+
+Connects to `GET /api/v1/events/stream` with the header auth path above,
+filters to `delivery.pending`/`delivery.replayed` events whose
+`data.sourceId` matches `<source-id>`, and forwards the original webhook
+payload (fetched via `GET /api/v1/deliveries/:id` +
+`.../payload`, never parsed/re-serialized) to `--forward-to`. A local
+forwarding failure is logged and never reported back to Relay — see
+README "Failure semantics" for the full contract, and ADR-013 for the
+design (including why `relay listen` requires the source to already have
+at least one destination configured).
 
 ## Operations
 

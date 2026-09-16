@@ -56,6 +56,7 @@ function statusForRejection(reason: RejectionReason): number {
 function publishIngestDeliveryEvents(
   deps: IngestionRouteDependencies,
   projectId: string,
+  sourceId: string,
   createdDeliveries: DeliveryInsertRow[],
   logger: PublishWarnLogger,
 ): void {
@@ -70,6 +71,7 @@ function publishIngestDeliveryEvents(
           {
             id: delivery.id,
             eventId: delivery.eventId,
+            sourceId,
             destinationId: delivery.destinationId,
             status: 'pending',
             attemptCount: delivery.attemptCount,
@@ -208,6 +210,7 @@ export function ingestionPlugin(deps: IngestionRouteDependencies): FastifyPlugin
           publishIngestDeliveryEvents(
             deps,
             outcome.projectId,
+            request.params.sourceId,
             outcome.createdDeliveries,
             request.log,
           );

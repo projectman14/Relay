@@ -344,6 +344,7 @@ describe('project isolation', () => {
       {
         id: 'del_a',
         eventId: 'evt_a',
+        sourceId: 'src_a',
         destinationId: 'dest_a',
         status: 'succeeded',
         attemptCount: 1,
@@ -442,6 +443,7 @@ describe('event delivery', () => {
       {
         id: 'del_1',
         eventId: 'evt_1',
+        sourceId: 'src_1',
         destinationId: 'dest_1',
         status: 'pending',
         attemptCount: 0,
@@ -467,6 +469,7 @@ describe('event delivery', () => {
       {
         id: 'del_missed',
         eventId: 'evt_1',
+        sourceId: 'src_1',
         destinationId: 'dest_1',
         status: 'succeeded',
         attemptCount: 1,
@@ -515,6 +518,7 @@ describe('multi-instance propagation', () => {
       {
         id: 'del_multi',
         eventId: 'evt_1',
+        sourceId: 'src_1',
         destinationId: 'dest_1',
         status: 'dead',
         attemptCount: 8,

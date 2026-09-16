@@ -228,6 +228,7 @@ async function publishWorkerDeliveryEvent(
   data: {
     id: string;
     eventId: string;
+    sourceId: string;
     destinationId: string;
     status: DeliveryEventStatus;
     attemptCount: number;
@@ -273,6 +274,7 @@ export function createDeliveryExecutor(
   async function rescheduleAfterRejection(
     delivery: DeliveryRow,
     projectId: string,
+    sourceId: string,
     retryAfterMs: number,
     logFields: Record<string, unknown>,
   ): Promise<void> {
@@ -315,6 +317,7 @@ export function createDeliveryExecutor(
     void publishWorkerDeliveryEvent(deps.redis, logger, metrics, projectId, 'delivery.pending', {
       id: delivery.id,
       eventId: delivery.eventId,
+      sourceId,
       destinationId: delivery.destinationId,
       status: 'pending',
       attemptCount: delivery.attemptCount,
@@ -345,6 +348,7 @@ export function createDeliveryExecutor(
       {
         id: delivery.id,
         eventId: delivery.eventId,
+        sourceId: context.event.sourceId,
         destinationId: delivery.destinationId,
         status: 'in_flight',
         attemptCount: delivery.attemptCount,
@@ -369,6 +373,7 @@ export function createDeliveryExecutor(
       await rescheduleAfterRejection(
         delivery,
         context.destination.projectId,
+        context.event.sourceId,
         admissionOptions.admissionRetryDelayMs,
         { reason: 'admission_check_error' },
       );
@@ -383,6 +388,7 @@ export function createDeliveryExecutor(
       await rescheduleAfterRejection(
         delivery,
         context.destination.projectId,
+        context.event.sourceId,
         admission.retryAfterMs,
         {
           reason: admission.reason,
@@ -510,6 +516,7 @@ export function createDeliveryExecutor(
         {
           id: delivery.id,
           eventId: delivery.eventId,
+          sourceId: context.event.sourceId,
           destinationId: delivery.destinationId,
           status: newTerminalOrPendingStatus,
           attemptCount: newSnapshot.attemptCount,
