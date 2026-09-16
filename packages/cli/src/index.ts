@@ -1,8 +1,18 @@
+#!/usr/bin/env node
 /**
- * @relay/cli — public API client and local forwarding UX.
+ * @relay/cli — developer CLI. Primary workflow: `relay listen
+ * <source-id>`, forwarding Relay's existing WebSocket delivery events
+ * (ADR-012) for one source to a local HTTP server (README "Quickstart").
  *
- * Command implementations (login, forward, replay, etc.) are a follow-up
- * feature; this module currently only establishes the package shape.
+ * This file is a thin, side-effecting entrypoint only — see `program.ts`
+ * for the testable Commander wiring.
  */
 
-export const RELAY_CLI_PACKAGE = '@relay/cli';
+import { createProgram } from './program.js';
+
+createProgram()
+  .parseAsync(process.argv)
+  .catch((error: unknown) => {
+    console.error(error);
+    process.exitCode = 1;
+  });

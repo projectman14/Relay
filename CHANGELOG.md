@@ -496,6 +496,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Redis subscriber proving every worker-side publication point, plus
   that an unreachable Redis and a hanging publish never affect the
   delivery outcome or block `execute()` from returning).
+- `relay listen <source-id>` developer CLI (ADR-013,
+  `packages/cli`): forwards a Relay source's webhooks to a local HTTP
+  server via `--forward-to`, by consuming the existing authenticated
+  WebSocket event stream (ADR-012) and REST inspection API — never a
+  second delivery backend. `--api-key`/`--relay-url` flags with
+  `RELAY_API_KEY`/`RELAY_URL` environment equivalents (flags win;
+  `RELAY_URL` defaults to `http://localhost:8080`). Forwards the exact
+  original method/Content-Type/raw body (never re-parsed) plus safe
+  headers and `X-Relay-Event-Id`/`X-Relay-Delivery-Id`/
+  `X-Relay-Source-Id`; strips credential-bearing and hop-by-hop headers;
+  never follows a redirect from the local server. A local forwarding
+  failure is logged and never reported back to Relay or reflected in
+  Relay's own retry behavior. Best-effort, bounded, in-memory
+  duplicate suppression keyed by webhook event ID (`packages/cli/src/
+  dedup.ts`) — explicitly not exactly-once. Exponential-backoff
+  reconnection with jitter, reset only after a connection holds open
+  past a stability window (catches a flapping-server reconnect-storm
+  bug found during this PR's own test-writing — see Architecture
+  below). Clean shutdown on SIGINT/SIGTERM: closes the socket, aborts
+  in-flight forwards, clears every timer.
+- `DeliveryEventData.sourceId` (ADR-013): the WebSocket event envelope
+  now carries the inbound source ID, populated at every existing
+  publish point from data already one join away (no new queries, no
+  schema change) — enables `relay listen`'s source-scoped filtering of
+  the otherwise project-scoped stream.
+- 39 new tests in `packages/cli` (`url-validation`, `dedup`, `config`,
+  `forwarder` — real local HTTP server, `rest-client` — real local HTTP
+  server, `ws-client` — real local WebSocket server covering
+  reconnect/backoff/stability-reset/no-duplicate-connections/shutdown,
+  `commands/listen` — filtering/dedup/forwarding orchestration,
+  `program` — Commander command-parsing, `shutdown` — signal wiring),
+  plus updated tests across `packages/core`, `packages/redis`,
+  `packages/db`, `apps/api`, and `apps/worker` for the new `sourceId`
+  field.
 
 ### Security
 
@@ -533,6 +567,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (docs/06-SECURITY.md "WebSocket"), avoiding a false sense of CSRF
   protection. Event payloads never include signing secrets, API keys,
   Authorization headers, cookies, or the raw webhook payload.
+- `relay listen`'s `--forward-to` validation (ADR-013): rejects
+  malformed URLs, non-http(s) schemes, embedded credentials, and
+  fragments; never follows a redirect. Deliberately allows
+  localhost/private-network destinations — a documented, intentional
+  divergence from the server-side destination SSRF policy
+  (docs/06-SECURITY.md "SSRF"), since this is a developer forwarding
+  their own traffic to their own machine. Every log call in
+  `packages/cli` is checked to never include a raw API key/token —
+  `pino`'s redact list is defense-in-depth on top of that.
 
 ### Architecture
 
@@ -608,6 +651,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   function. `packages/redis` gained a new dependency on `@relay/core`
   (for the pure `DeliveryEvent` type) — a new cross-package edge
   following the existing `packages/verify -> @relay/core` precedent.
+- ADR-013: `relay listen` CLI, and extending the WebSocket event
+  envelope with `sourceId` — the smallest change that lets a
+  project-scoped stream (ADR-012) support source-scoped client-side
+  filtering, since every producer already had the value one join away
+  (`events.sourceId`, unchanged since the original schema). The CLI
+  itself is designed as a pure consumer of existing surfaces
+  (WebSocket + REST), never a second delivery backend: forwarding
+  failures are logged locally and never reported back to Relay, and
+  duplicate suppression is explicitly best-effort/in-memory rather than
+  a new piece of durable state. `--forward-to`'s validation is a
+  deliberate, documented divergence from the server-side destination
+  SSRF policy — localhost/private addresses are the entire point of a
+  local development tool, not an oversight. A real reconnect-storm bug
+  was caught during this PR's own test-writing: resetting the backoff
+  counter on every successful `open` (rather than after the connection
+  actually stays open) meant a flapping server would get hammered at
+  the base retry delay forever — fixed with a stability window
+  (`ws-client.ts`), covered by a dedicated regression test.
 - Replay idempotency (`replay_requests`, composite primary key on
   `(original_delivery_id, idempotency_key)`) reuses the exact
   `INSERT ... ON CONFLICT DO NOTHING` + transaction-rollback-on-conflict

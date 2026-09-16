@@ -42,6 +42,31 @@ docker compose ps        # check health
 docker compose down      # stop (add -v to also remove volumes)
 ```
 
+## CLI quickstart (`relay listen`)
+
+`packages/cli` provides a developer-facing CLI (ADR-013). Forward
+webhooks for one source to a local server as you develop against them:
+
+```bash
+pnpm --filter @relay/cli build
+node packages/cli/dist/index.js listen <source-id> \
+  --forward-to http://localhost:3000/webhook \
+  --api-key relay_xxx \
+  --relay-url http://localhost:8080
+```
+
+(Once installed as a published package, this is simply `relay listen
+...` — the `bin` entry is already configured in `packages/cli/
+package.json`.)
+
+`RELAY_API_KEY` and `RELAY_URL` environment variables are equivalent to
+`--api-key`/`--relay-url` (flags win if both are set; `RELAY_URL`
+defaults to `http://localhost:8080`). The source must already have at
+least one destination configured — see ADR-013's "Known limitation" for
+why. Docs/05-API.md "CLI" and README "Quickstart" have the full
+contract (forwarding, reconnection, duplicate handling, failure
+semantics).
+
 ## Environment configuration
 
 All environment variables live in `.env` (gitignored), based on

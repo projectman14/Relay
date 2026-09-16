@@ -243,7 +243,7 @@ describe('delivery executor WebSocket event publication (end-to-end)', () => {
       res.writeHead(200);
       res.end();
     });
-    const { delivery, project } = await insertClaimedDelivery(url);
+    const { delivery, project, event } = await insertClaimedDelivery(url);
     const { executor } = makeExecutor(dbHandle.db, redis);
 
     await executor(delivery, { renew: () => Promise.resolve(true) });
@@ -257,6 +257,7 @@ describe('delivery executor WebSocket event publication (end-to-end)', () => {
     expect(succeeded.event.data).toEqual({
       id: delivery.id,
       eventId: delivery.eventId,
+      sourceId: event.sourceId,
       destinationId: delivery.destinationId,
       status: 'succeeded',
       attemptCount: 1,

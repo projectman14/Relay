@@ -30,6 +30,7 @@ function envelope(overrides: Partial<DeliveryEventEnvelope> = {}): DeliveryEvent
       data: {
         id: 'del_1',
         eventId: 'evt_1',
+        sourceId: 'src_1',
         destinationId: 'dest_1',
         status: 'succeeded',
         attemptCount: 1,

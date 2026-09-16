@@ -7,6 +7,7 @@ const NOW = new Date('2026-01-01T00:00:00.000Z');
 const BASE_DATA = {
   id: 'del_1',
   eventId: 'evt_1',
+  sourceId: 'src_1',
   destinationId: 'dest_1',
   status: 'succeeded' as const,
   attemptCount: 1,
@@ -72,6 +73,12 @@ describe('isValidDeliveryEvent', () => {
       type: 'delivery.pending',
       timestamp: '...',
       data: { ...BASE_DATA, replayedFrom: 42 },
+    },
+    {
+      version: 1,
+      type: 'delivery.pending',
+      timestamp: '...',
+      data: { ...BASE_DATA, sourceId: undefined },
     },
   ])('rejects malformed input: %j', (value) => {
     expect(isValidDeliveryEvent(value)).toBe(false);

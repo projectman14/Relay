@@ -268,6 +268,7 @@ export function deliveriesPlugin(deps: DeliveriesRouteDependencies): FastifyPlug
                 {
                   id: result.delivery.id,
                   eventId: result.delivery.eventId,
+                  sourceId: result.sourceId,
                   destinationId: result.delivery.destinationId,
                   status: 'pending',
                   attemptCount: result.delivery.attemptCount,
