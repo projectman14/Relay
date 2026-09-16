@@ -9,6 +9,7 @@ import {
   findDeliveryForProject,
   getDeliveryEventPayload,
   listAttemptsForDelivery,
+  listDeliveriesForProject,
   listDlqEntries,
 } from './inspection.js';
 
@@ -373,5 +374,113 @@ describe('listDlqEntries', () => {
 
     const results = await listDlqEntries(handle.db, { projectId: project.id, limit: 10 });
     expect(results).toHaveLength(10);
+  });
+});
+
+describe('listDeliveriesForProject', () => {
+  it('with no status filter, returns deliveries in every status, newest first', async () => {
+    const project = await insertProject();
+    const source = await insertSource(project.id);
+    const destination = await insertDestination(project.id);
+    const event = await insertEvent(project.id, source.id);
+
+    const pending = await insertDelivery(event.id, destination.id, { status: 'pending' });
+    const succeeded = await insertDelivery(event.id, destination.id, {
+      status: 'succeeded',
+      completedAt: new Date(),
+    });
+    const dead = await insertDelivery(event.id, destination.id, {
+      status: 'dead',
+      completedAt: new Date(),
+    });
+
+    const results = await listDeliveriesForProject(handle.db, { projectId: project.id, limit: 10 });
+    expect(results.map((r) => r.delivery.id)).toEqual([dead.id, succeeded.id, pending.id]);
+  });
+
+  it('narrows to one status when given', async () => {
+    const project = await insertProject();
+    const source = await insertSource(project.id);
+    const destination = await insertDestination(project.id);
+    const event = await insertEvent(project.id, source.id);
+
+    await insertDelivery(event.id, destination.id, { status: 'pending' });
+    const failed = await insertDelivery(event.id, destination.id, {
+      status: 'failed',
+      completedAt: new Date(),
+    });
+
+    const results = await listDeliveriesForProject(handle.db, {
+      projectId: project.id,
+      limit: 10,
+      status: 'failed',
+    });
+    expect(results.map((r) => r.delivery.id)).toEqual([failed.id]);
+  });
+
+  it("never returns another project's deliveries", async () => {
+    const projectA = await insertProject('a');
+    const projectB = await insertProject('b');
+    const sourceA = await insertSource(projectA.id);
+    const destA = await insertDestination(projectA.id);
+    const eventA = await insertEvent(projectA.id, sourceA.id);
+    await insertDelivery(eventA.id, destA.id, { status: 'pending' });
+
+    const results = await listDeliveriesForProject(handle.db, {
+      projectId: projectB.id,
+      limit: 10,
+    });
+    expect(results).toHaveLength(0);
+  });
+
+  it('respects the limit even with a much larger delivery set (bounded, not unbounded)', async () => {
+    const project = await insertProject();
+    const source = await insertSource(project.id);
+    const destination = await insertDestination(project.id);
+    const event = await insertEvent(project.id, source.id);
+    for (let i = 0; i < 30; i++) {
+      await insertDelivery(event.id, destination.id, { status: 'pending' });
+    }
+
+    const results = await listDeliveriesForProject(handle.db, { projectId: project.id, limit: 10 });
+    expect(results).toHaveLength(10);
+  });
+
+  it('supports keyset pagination with no overlap between pages', async () => {
+    const project = await insertProject();
+    const source = await insertSource(project.id);
+    const destination = await insertDestination(project.id);
+    const event = await insertEvent(project.id, source.id);
+    for (let i = 0; i < 5; i++) {
+      await insertDelivery(event.id, destination.id, { status: 'pending' });
+    }
+
+    const page1 = await listDeliveriesForProject(handle.db, { projectId: project.id, limit: 2 });
+    expect(page1).toHaveLength(2);
+    const cursor = { createdAt: page1[1]!.delivery.createdAt, id: page1[1]!.delivery.id };
+    const page2 = await listDeliveriesForProject(handle.db, {
+      projectId: project.id,
+      limit: 2,
+      cursor,
+    });
+    expect(page2).toHaveLength(2);
+
+    const ids1 = new Set(page1.map((r) => r.delivery.id));
+    const ids2 = new Set(page2.map((r) => r.delivery.id));
+    for (const id of ids2) expect(ids1.has(id)).toBe(false);
+  });
+
+  it('includes the most recent attempt summary', async () => {
+    const project = await insertProject();
+    const source = await insertSource(project.id);
+    const destination = await insertDestination(project.id);
+    const event = await insertEvent(project.id, source.id);
+    const delivery = await insertDelivery(event.id, destination.id, { status: 'failed' });
+    await insertAttempt(delivery.id, 1, { statusCode: 500 });
+    await insertAttempt(delivery.id, 2, { statusCode: 502 });
+
+    const results = await listDeliveriesForProject(handle.db, { projectId: project.id, limit: 10 });
+    expect(results[0]!.lastAttempt?.attemptNumber).toBe(2);
+    expect(results[0]!.lastAttempt?.statusCode).toBe(502);
   });
 });

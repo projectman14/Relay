@@ -516,6 +516,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bug found during this PR's own test-writing — see Architecture
   below). Clean shutdown on SIGINT/SIGTERM: closes the socket, aborts
   in-flight forwards, clears every timer.
+- Operator dashboard (ADR-014, `apps/web`): Overview, Deliveries (server-
+  paginated, status-filterable), Delivery detail (delivery/event/
+  destination info, replay lineage, attempt history, raw payload viewer
+  with formatted/raw JSON toggle), Dead Letter Queue (paginated,
+  destination/source/date filters), and API Keys (create/list/revoke/
+  rotate, one-time plaintext reveal on creation/rotation) pages.
+  Authenticates with the existing management API key
+  (`Authorization: Bearer`) — no new auth system. Live updates via the
+  existing `GET /api/v1/events/stream` WebSocket (ADR-012), used only to
+  invalidate React Query cache entries and trigger a REST refetch —
+  never treated as authoritative delivery state. A small connection
+  indicator (Live/Reconnecting/Offline) mirrors `packages/cli`'s
+  full-jitter backoff-with-stability-window reconnection design
+  (ADR-013). Replay button understands backend-authoritative eligibility
+  (`failed`/`dead` only), generates a fresh `Idempotency-Key` per
+  intentional click, and preserves that key across a retry after a
+  network-ambiguous failure. 61 tests across authentication, list/detail/
+  pagination, replay (eligibility, idempotency, error handling), DLQ,
+  API-key lifecycle, WebSocket (connect/reconnect/backoff/invalidation/
+  no duplicate connections), and security (payload/response content with
+  embedded HTML/script rendered as inert text, never live markup).
+- `GET /api/v1/deliveries` (ADR-014): keyset-paginated list of
+  deliveries across every status for the authenticated project (the API
+  previously only supported single-delivery lookup and the DLQ's
+  dead-only list), built as a thin generalization of the existing DLQ
+  query (`listDeliveriesForProject`, with `listDlqEntries` now a
+  one-line wrapper around it) rather than a parallel implementation.
+  Same opaque-cursor `(createdAt, id)` DESC convention as every other
+  list endpoint (ADR-008); `?limit` (max 100), `?status`,
+  `?destinationId`, `?sourceId`, `?createdAfter`/`?createdBefore`.
 - `DeliveryEventData.sourceId` (ADR-013): the WebSocket event envelope
   now carries the inbound source ID, populated at every existing
   publish point from data already one join away (no new queries, no
@@ -576,6 +606,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their own traffic to their own machine. Every log call in
   `packages/cli` is checked to never include a raw API key/token —
   `pino`'s redact list is defense-in-depth on top of that.
+- Dashboard API-key storage (ADR-014): the plaintext key lives only in
+  `sessionStorage` (tab-scoped, cleared on tab close, never shared across
+  tabs), never in `localStorage`, never in a URL/query string (including
+  the WebSocket connection, which uses ADR-012's first-message auth, not
+  a query parameter), and never logged. A `401` from any API call
+  immediately clears the stored key. Webhook payloads, response bodies,
+  response headers, and destination/source names are always rendered as
+  literal text (`<pre>`/text nodes); the dashboard never uses
+  `dangerouslySetInnerHTML` or otherwise interprets untrusted content as
+  HTML. The dashboard never attempts to "unredact" anything the backend
+  already redacted (signing secrets, API key secrets, sensitive headers).
 
 ### Architecture
 
@@ -677,6 +718,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   new delivery row) created inside the same transaction as the
   idempotency record — a genuine reuse of an existing pattern, not a new
   one.
+- ADR-014: the operator dashboard is built on `apps/web`'s existing Vite
+  + React + TypeScript stack (not Next.js), per the standing instruction
+  to reuse an existing frontend convention rather than introduce a new
+  framework. It is a plain consumer of Relay's existing REST/WebSocket
+  surface — one new, narrowly-scoped, documented backend endpoint
+  (`GET /api/v1/deliveries`) and zero new authentication mechanisms.
+  React Query owns server-state caching; a WebSocket event only ever
+  triggers a query invalidation, never a direct cache write, so the REST
+  API stays the sole source of rendered delivery state (PostgreSQL
+  remains the actual source of truth underneath it, unchanged). The dev
+  server proxies `/api/*` (Vite's `server.proxy`, including the
+  WebSocket upgrade) to `apps/api` rather than adding CORS configuration
+  to the backend — the dashboard is same-origin in dev and is expected
+  to be deployed the same way (behind a shared reverse proxy) in
+  production. No integration tests run against a real `apps/api` server
+  in this PR: `apps/api`'s `package.json` `main` is a side-effecting
+  server-bootstrap entrypoint with no exported `buildApp`, and adding
+  one was judged out of proportion for this change — component/unit
+  tests use a mocked `fetch` instead, validated by a manual end-to-end
+  smoke test before merge.
 
 - Selected Drizzle ORM (not Prisma, per `CLAUDE.md`) with `drizzle-kit` as
   the migration/query-builder tooling for `packages/db`, since the

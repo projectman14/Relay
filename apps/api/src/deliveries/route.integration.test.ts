@@ -199,6 +199,122 @@ async function setup() {
   return { project, apiKey, source, destination, event };
 }
 
+interface DeliveryListBody {
+  deliveries: {
+    deliveryId: string;
+    status: string;
+    sourceId: string;
+    destinationId: string;
+    [key: string]: unknown;
+  }[];
+  nextCursor: string | null;
+}
+
+describe('GET /api/v1/deliveries', () => {
+  it('lists deliveries across every status, newest first', async () => {
+    const { apiKey, event, destination } = await setup();
+    const pending = await insertDelivery(event.id, destination.id, { status: 'pending' });
+    const succeeded = await insertDelivery(event.id, destination.id, {
+      status: 'succeeded',
+      completedAt: new Date(),
+    });
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/v1/deliveries',
+      headers: { authorization: `Bearer ${apiKey}` },
+    });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json<DeliveryListBody>();
+    expect(body.deliveries.map((d) => d.deliveryId)).toEqual([succeeded.id, pending.id]);
+  });
+
+  it('returns 401 without an API key', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/v1/deliveries' });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it("never returns another project's deliveries", async () => {
+    const { event, destination } = await setup();
+    await insertDelivery(event.id, destination.id, { status: 'pending' });
+
+    const otherProject = await insertProject('other');
+    const otherKey = await insertApiKey(otherProject.id);
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/v1/deliveries',
+      headers: { authorization: `Bearer ${otherKey}` },
+    });
+    expect(res.json<DeliveryListBody>().deliveries).toHaveLength(0);
+  });
+
+  it('filters by status', async () => {
+    const { apiKey, event, destination } = await setup();
+    await insertDelivery(event.id, destination.id, { status: 'pending' });
+    const failed = await insertDelivery(event.id, destination.id, {
+      status: 'failed',
+      completedAt: new Date(),
+    });
+
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/v1/deliveries?status=failed',
+      headers: { authorization: `Bearer ${apiKey}` },
+    });
+    expect(res.json<DeliveryListBody>().deliveries.map((d) => d.deliveryId)).toEqual([failed.id]);
+  });
+
+  it('rejects an invalid status value', async () => {
+    const { apiKey } = await setup();
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/v1/deliveries?status=not-a-real-status',
+      headers: { authorization: `Bearer ${apiKey}` },
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('paginates via opaque cursor, with no overlap between pages', async () => {
+    const { apiKey, event, destination } = await setup();
+    for (let i = 0; i < 5; i++) {
+      await insertDelivery(event.id, destination.id, { status: 'pending' });
+    }
+
+    const res1 = await app.inject({
+      method: 'GET',
+      url: '/api/v1/deliveries?limit=2',
+      headers: { authorization: `Bearer ${apiKey}` },
+    });
+    const body1 = res1.json<DeliveryListBody>();
+    expect(body1.deliveries).toHaveLength(2);
+    expect(body1.nextCursor).not.toBeNull();
+
+    const res2 = await app.inject({
+      method: 'GET',
+      url: `/api/v1/deliveries?limit=2&cursor=${encodeURIComponent(body1.nextCursor!)}`,
+      headers: { authorization: `Bearer ${apiKey}` },
+    });
+    const body2 = res2.json<DeliveryListBody>();
+    expect(body2.deliveries).toHaveLength(2);
+
+    const ids1 = new Set(body1.deliveries.map((d) => d.deliveryId));
+    const ids2 = new Set(body2.deliveries.map((d) => d.deliveryId));
+    for (const id of ids2) expect(ids1.has(id)).toBe(false);
+  });
+
+  it('rejects a limit above the maximum page size', async () => {
+    const { apiKey } = await setup();
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/v1/deliveries?limit=10000',
+      headers: { authorization: `Bearer ${apiKey}` },
+    });
+    expect(res.statusCode).toBe(400);
+  });
+});
+
 describe('GET /api/v1/deliveries/:id', () => {
   it('fetches an existing delivery', async () => {
     const { apiKey, event, destination } = await setup();

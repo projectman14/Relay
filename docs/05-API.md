@@ -98,6 +98,20 @@ The server uses keyset predicates rather than OFFSET.
 
 ## Deliveries
 
+- `GET /api/v1/deliveries` — Implemented (ADR-014, added for the
+  operator dashboard's Deliveries page — the API previously had no way
+  to browse deliveries across every status, only single-delivery
+  lookup and the DLQ's dead-only list). Keyset-paginated on
+  `(createdAt, id)` DESC (newest first), same opaque-cursor convention
+  as `GET /api/v1/dlq`, and built on the exact same underlying query
+  (`listDeliveriesForProject`) with an optional `status` filter in
+  place of a hardcoded `dead`. `?limit` (max 100, default 20),
+  `?cursor`, `?status` (one of `pending`/`in_flight`/`succeeded`/
+  `failed`/`dead`/`paused`), `?destinationId`, `?sourceId`,
+  `?createdAfter`/`?createdBefore` (ISO 8601). Each entry is the same
+  delivery-summary shape as a DLQ entry (includes the most recent
+  attempt, never the full attempt history or payload — fetch those via
+  the endpoints below).
 - `GET /api/v1/deliveries/:id` — Implemented. Delivery + event metadata
   (headers redacted) + destination metadata (never the signing secret).
 - `GET /api/v1/deliveries/:id/attempts` — Implemented. Keyset-paginated,
