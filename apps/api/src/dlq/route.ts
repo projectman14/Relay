@@ -6,17 +6,21 @@
  */
 
 import { listDlqEntries, type RelayDb } from '@relay/db';
+import type { Redis } from '@relay/redis';
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 
-import { authenticateApiKey } from '../auth.js';
+import type { AuthRateLimitConfig } from '../auth.js';
 import { errorEnvelope } from '../http-errors.js';
 import type { ManagementMetrics } from '../management-metrics.js';
 import { decodeCursor, encodeCursor } from '../pagination.js';
+import { requireAuth } from '../require-auth.js';
 
 export interface DlqRouteDependencies {
   db: RelayDb;
+  redis: Redis;
   metrics: ManagementMetrics;
+  authRateLimit: AuthRateLimitConfig;
 }
 
 const MAX_DLQ_PAGE_SIZE = 100;
@@ -40,12 +44,8 @@ export function dlqPlugin(deps: DlqRouteDependencies): FastifyPluginAsync {
   // eslint-disable-next-line @typescript-eslint/require-await
   return async function plugin(instance) {
     instance.get<{ Querystring: unknown }>('/api/v1/dlq', async (request, reply) => {
-      const auth = await authenticateApiKey(deps.db, request.headers.authorization);
-      if (!auth) {
-        return reply
-          .code(401)
-          .send(errorEnvelope('UNAUTHENTICATED', 'missing or invalid API credential', request.id));
-      }
+      const auth = await requireAuth(deps, deps.authRateLimit, request, reply);
+      if (!auth) return;
 
       const query = dlqQuerySchema.safeParse(request.query);
       if (!query.success) {

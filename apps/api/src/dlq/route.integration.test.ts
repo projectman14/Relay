@@ -6,9 +6,10 @@
 
 import { schema, type RelayDbHandle } from '@relay/db';
 import { createIsolatedTestDb } from '@relay/db/test-support';
+import { createRedisClient, disconnectRedis, type Redis } from '@relay/redis';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import { buildApp } from '../app.js';
 import { hashApiKey } from '../auth.js';
@@ -27,6 +28,13 @@ interface DlqListBody {
 
 const ENCRYPTION_KEY = 'test-encryption-key-for-dlq-tests';
 const MIGRATIONS_FOLDER = '../../packages/db/migrations';
+const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6379';
+
+function withLogicalDb(url: string, db: number): string {
+  const parsed = new URL(url);
+  parsed.pathname = `/${db}`;
+  return parsed.toString();
+}
 
 function testEnv(): Env {
   return {
@@ -38,22 +46,33 @@ function testEnv(): Env {
     REDIS_URL: 'unused-buildApp-takes-a-handle-directly',
     ENCRYPTION_KEY,
     INGEST_MAX_BODY_BYTES: 1024 * 1024,
+    TRUST_PROXY: false,
+    AUTH_RATE_LIMIT_PER_SECOND: 5,
+    AUTH_RATE_LIMIT_BURST_MULTIPLIER: 10,
+    AUTH_RATE_LIMIT_BUCKET_TTL_SECONDS: 300,
   };
 }
 
 let dbHandle: RelayDbHandle;
 let teardownDb: () => Promise<void>;
+let redis: Redis;
 let app: Awaited<ReturnType<typeof buildApp>>;
 
 beforeAll(async () => {
   ({ handle: dbHandle, teardown: teardownDb } = await createIsolatedTestDb('api-dlq'));
   await migrate(dbHandle.db, { migrationsFolder: MIGRATIONS_FOLDER });
-  app = await buildApp({ env: testEnv(), db: dbHandle, redis: {} as never });
+  redis = createRedisClient({ url: withLogicalDb(REDIS_URL, 11) });
+  app = await buildApp({ env: testEnv(), db: dbHandle, redis });
 }, 30_000);
 
 afterAll(async () => {
   await app.close();
+  disconnectRedis(redis);
   await teardownDb();
+});
+
+afterEach(async () => {
+  await redis.flushdb();
 });
 
 function fakeUlid(): string {

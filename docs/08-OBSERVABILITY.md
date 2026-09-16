@@ -66,6 +66,18 @@ doesn't yet name these), bounded labels only — never delivery/event ID:
   business rejections (ineligible/not-found are not counted here — see
   the `409`/`404` responses themselves).
 
+### API keys / authentication (ADR-011)
+Implemented, documented non-silent extensions, bounded labels only —
+never a key id, prefix, hash, or IP address:
+- `relay_api_key_created_total`
+- `relay_api_key_revoked_total` — only actual revocations; idempotent
+  repeat calls are not counted again.
+- `relay_api_key_rotated_total`
+- `relay_authentication_failures_total` (label: `reason`, bounded to
+  `missing_or_invalid_credential` — never distinguishes unknown from
+  revoked from expired, matching the uniform 401 response).
+- `relay_authentication_rate_limited_total`
+
 ### WebSocket
 - active connections;
 - broadcast batches;

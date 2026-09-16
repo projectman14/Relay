@@ -59,8 +59,22 @@ export type {
 } from './queries/execution.js';
 export { loadDeliveryExecutionContext, recordAttemptOutcome } from './queries/execution.js';
 
-export type { ApiKeyRow } from './queries/auth.js';
-export { findActiveApiKeyByHash, touchApiKeyLastUsed } from './queries/auth.js';
+export type {
+  ApiKeyRow,
+  CreateApiKeyInput,
+  ListApiKeysInput,
+  RotateApiKeyInput,
+  RotateApiKeyResult,
+} from './queries/auth.js';
+export {
+  createApiKey,
+  findActiveApiKeyByHash,
+  findApiKeyForProject,
+  listApiKeysForProject,
+  revokeApiKey,
+  rotateApiKey,
+  touchApiKeyLastUsed,
+} from './queries/auth.js';
 
 export type {
   ReplayDeliveryInput,
