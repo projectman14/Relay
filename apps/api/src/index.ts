@@ -11,7 +11,14 @@ async function main(): Promise<void> {
   const redis = createRedisClient({ url: env.REDIS_URL });
   await connectRedis(redis);
 
-  const app = await buildApp({ env, db: dbHandle, redis });
+  // A second, dedicated Redis connection used only for the WebSocket
+  // broadcaster's SUBSCRIBE (ADR-012) — never shared with `redis` above,
+  // which keeps running ordinary commands (rate limiting, scheduling
+  // mirror) throughout this process's lifetime.
+  const wsRedisSubscriber = createRedisClient({ url: env.REDIS_URL });
+  await connectRedis(wsRedisSubscriber);
+
+  const app = await buildApp({ env, db: dbHandle, redis, wsRedisSubscriber });
 
   let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {
@@ -20,8 +27,9 @@ async function main(): Promise<void> {
 
     app.log.info({ signal }, 'shutting down');
     try {
-      await app.close(); // stops accepting new work, drains in-flight requests
+      await app.close(); // stops accepting new work, drains in-flight requests, closes WS connections
       disconnectRedis(redis);
+      disconnectRedis(wsRedisSubscriber);
       await closeDb(dbHandle);
       app.log.info('shutdown complete');
       process.exit(0);

@@ -48,7 +48,10 @@ Use real Redis:
 - Lua atomic candidate acquisition;
 - concurrency budget;
 - rate limiter;
-- pub/sub.
+- pub/sub — implemented (`packages/redis/src/event-publisher.test.ts`):
+  cross-connection delivery, multiple independent subscribers (the basis
+  for multi-instance propagation), unrelated-channel isolation, and
+  malformed-message handling that never crashes the subscriber.
 
 ## API integration tests
 
@@ -65,6 +68,28 @@ Run the actual Fastify application:
   belonging to another project returns the same `404` as nonexistent;
 - replay — implemented: eligibility, idempotency (including the
   `Idempotency-Key`-required `400`), Redis-scheduling-failure recovery.
+- WebSocket live events (ADR-012) — implemented
+  (`apps/api/src/ws/route.integration.test.ts`, using a real `ws`
+  client against a real `app.listen()`, never `app.inject()`, since
+  upgrade handshake/close-code behavior isn't observable through
+  request injection): header and first-message authentication paths,
+  missing/invalid/revoked/expired credentials, authentication rate
+  limiting, project isolation (including that a client-supplied
+  `projectId` has no effect), connection limits (total and per-project),
+  oversized-frame rejection, event delivery matching exactly what was
+  published, no-durable-replay-after-reconnect, and two API instances
+  propagating the same project's event to their own connected clients
+  purely through Redis while staying isolated from an unrelated project.
+  `apps/api/src/ws/connection-registry.test.ts` covers heartbeat
+  timeout, backpressure-triggered disconnects, and connection-limit
+  enforcement deterministically with fake timers rather than real
+  wall-clock waits. `apps/worker/src/execution/
+  delivery-events.integration.test.ts` covers the worker-side
+  publication points (in_flight/succeeded/failed/dead/pending,
+  admission-rejection reschedule) against a real Redis subscriber, plus
+  the specific regression this PR's own development caught: an early
+  version awaited the publish call and a Redis-unavailability test
+  measurably slowed down, proving the fire-and-forget requirement.
 
 ## E2E
 

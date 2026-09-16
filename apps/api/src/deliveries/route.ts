@@ -12,6 +12,7 @@
  * ownership separately; it just turns `null` into 404.
  */
 
+import { createDeliveryEvent } from '@relay/core';
 import {
   findDeliveryForProject,
   getDeliveryEventPayload,
@@ -29,12 +30,15 @@ import type { ManagementMetrics } from '../management-metrics.js';
 import { decodeCursor, encodeCursor } from '../pagination.js';
 import { redactSensitiveHeaders } from '../redact.js';
 import { requireAuth } from '../require-auth.js';
+import type { WebSocketMetrics } from '../ws/metrics.js';
+import { publishDeliveryEventBestEffort } from '../ws/publish-delivery-event.js';
 
 export interface DeliveriesRouteDependencies {
   db: RelayDb;
   redis: Redis;
   metrics: ManagementMetrics;
   authRateLimit: AuthRateLimitConfig;
+  wsMetrics: WebSocketMetrics;
 }
 
 const MAX_ATTEMPTS_PAGE_SIZE = 100;
@@ -248,6 +252,34 @@ export function deliveriesPlugin(deps: DeliveriesRouteDependencies): FastifyPlug
           },
           result.idempotent ? 'replay idempotent hit' : 'replay created',
         );
+
+        // A genuinely idempotent repeat created nothing new — nothing to
+        // announce (docs/04-DELIVERY-ENGINE.md "Replay" "Idempotency").
+        // The new delivery's subsequent lifecycle (claimed, succeeded,
+        // etc.) publishes its own normal events from the worker — replay
+        // is never a special execution path (ADR-012).
+        if (!result.idempotent) {
+          await publishDeliveryEventBestEffort(
+            deps.redis,
+            {
+              projectId: auth.projectId,
+              event: createDeliveryEvent(
+                'delivery.replayed',
+                {
+                  id: result.delivery.id,
+                  eventId: result.delivery.eventId,
+                  destinationId: result.delivery.destinationId,
+                  status: 'pending',
+                  attemptCount: result.delivery.attemptCount,
+                  replayedFrom: request.params.deliveryId,
+                },
+                new Date(),
+              ),
+            },
+            deps.wsMetrics,
+            request.log,
+          );
+        }
 
         // Best-effort — see docs/04-DELIVERY-ENGINE.md "Redis scheduling
         // is best-effort": PostgreSQL already holds the authoritative,

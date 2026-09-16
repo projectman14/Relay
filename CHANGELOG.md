@@ -450,6 +450,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unknown/revoked/expired, 429 with `Retry-After`, per-identifier
   rate-limit isolation, and regression coverage proving a revoked key
   loses access to delivery inspection/DLQ/api-key routes alike).
+- WebSocket live delivery events (ADR-012): `GET /api/v1/events/stream`,
+  authenticated/project-scoped exactly like every REST management
+  endpoint. Six versioned event types
+  (`delivery.pending`/`in_flight`/`succeeded`/`failed`/`dead`/`replayed`)
+  published best-effort, strictly after the corresponding PostgreSQL
+  commit, via a single global Redis pub/sub channel
+  (`relay:events`) fanned out per-instance to that instance's own
+  project-scoped connections. Connection management: heartbeat
+  (ping/pong, terminates a non-responsive connection within ~2x the
+  configured interval), backpressure (a connection whose
+  `bufferedAmount` exceeds a configured threshold is dropped, never
+  blocking other connections), and total/per-project connection limits.
+  Browser-compatible authentication fallback (first-message auth) for
+  clients that cannot set an `Authorization` header — deliberately never
+  a query-parameter credential. New `packages/core/src/events/
+  delivery-events.ts` (pure event contract + validator),
+  `packages/redis/src/event-publisher.ts` /
+  `event-subscriber.ts` (dedicated pub/sub connection required — never
+  the same client as ordinary Redis commands), and
+  `apps/api/src/ws/*` (connection registry, broadcaster, route,
+  first-message auth). New `WS_HEARTBEAT_INTERVAL_MS`,
+  `WS_AUTH_TIMEOUT_MS`, `WS_MAX_CONNECTIONS_PER_PROJECT`,
+  `WS_MAX_TOTAL_CONNECTIONS`, `WS_MAX_BUFFERED_BYTES`,
+  `WS_MAX_MESSAGE_BYTES` env vars and `relay_websocket_*` metrics
+  (connections/rejections/published/dropped/disconnects/broadcast
+  duration). No schema changes — the stream is intentionally ephemeral,
+  never a durable event log.
+- 55 new tests: 17 in `packages/core/src/events/delivery-events.test.ts`
+  (pure builder/validator, including malformed-input rejection), 5 in
+  `packages/redis/src/event-publisher.test.ts` (real Redis,
+  cross-connection and multi-subscriber delivery, unrelated-channel
+  isolation, malformed-message handling), 14 in
+  `apps/api/src/ws/connection-registry.test.ts` (fake-timer-driven
+  heartbeat timeout, backpressure disconnects, connection limits), 16 in
+  `apps/api/src/ws/route.integration.test.ts` (real `ws` client against
+  a real listening Fastify app: both auth paths,
+  missing/invalid/revoked/expired credentials, rate limiting, project
+  isolation including a client-supplied `projectId` having no effect,
+  connection limits, oversized-frame rejection, exact event delivery, no
+  durable replay after reconnect, and two API instances propagating one
+  project's event to their own clients purely through Redis while
+  staying isolated from another project), and 8 in
+  `apps/worker/src/execution/delivery-events.integration.test.ts` (real
+  Redis subscriber proving every worker-side publication point, plus
+  that an unreachable Redis and a hanging publish never affect the
+  delivery outcome or block `execute()` from returning).
 
 ### Security
 
@@ -478,6 +524,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never a lockout risk during a Redis outage), and `TRUST_PROXY`
   defaulting to `false` so client IP is never derived from an
   unconditionally-trusted forwarded header.
+- WebSocket authentication hardening (ADR-012): no raw API key is ever
+  accepted via a URL query parameter (access-log/proxy-log/browser-
+  history leakage risk) — a browser client without header support
+  authenticates via one bounded-timeout first-message instead. Origin
+  validation is deliberately not implemented and documented as not a
+  meaningful defense for a bearer-token-authenticated endpoint
+  (docs/06-SECURITY.md "WebSocket"), avoiding a false sense of CSRF
+  protection. Event payloads never include signing secrets, API keys,
+  Authorization headers, cookies, or the raw webhook payload.
 
 ### Architecture
 
@@ -533,6 +588,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a meaningful fraction of generated keys — fixed with fixed-offset
   slicing (`apps/api/src/key-format.ts`), covered by
   `apps/api/src/key-format.test.ts`.
+- ADR-012: WebSocket live delivery events. One global Redis pub/sub
+  channel (`relay:events`), not one per project — keeps subscription
+  count at exactly one per API instance regardless of project/connection
+  count, and means a client can never influence which Redis channel name
+  is used (there is only one, never derived from input); each instance's
+  broadcaster filters by `projectId` in-process before fanning out to
+  its own locally-tracked connections. The broadcaster's Redis connection
+  is dedicated — never shared with the connection used for ordinary
+  commands (rate limiting, scheduling mirrors), since Redis's protocol
+  puts a `SUBSCRIBE`d connection into a mode that rejects normal
+  commands. Every publish is fire-and-forget from the worker's delivery
+  executor (`void`, never `await`ed) — during this PR's own development,
+  an earlier version `await`ed the publish (matching the file's existing
+  `scheduleDeliveryFn` convention) and a "Redis unavailable" test caught
+  the resulting added latency to delivery execution; the fix documents
+  why WebSocket notification and Redis-scheduling-mirror calls
+  deliberately use different await postures despite living in the same
+  function. `packages/redis` gained a new dependency on `@relay/core`
+  (for the pure `DeliveryEvent` type) — a new cross-package edge
+  following the existing `packages/verify -> @relay/core` precedent.
 - Replay idempotency (`replay_requests`, composite primary key on
   `(original_delivery_id, idempotency_key)`) reuses the exact
   `INSERT ... ON CONFLICT DO NOTHING` + transaction-rollback-on-conflict

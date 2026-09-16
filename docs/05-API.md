@@ -225,25 +225,126 @@ oversight). Self-revocation is allowed.
   /api/v1/api-keys`) shows `rotatedTo` pointing at the new key's id as a
   signal to do so.
 
-## WebSocket
+## WebSocket (ADR-012)
 
-`WS /api/stream`
+`GET /api/v1/events/stream`
 
-Events are notifications, not a durable source of truth. Clients must be able
-to refresh from REST after reconnect.
+Live, best-effort delivery lifecycle notifications for the authenticated
+project. **Never a durable source of truth** — the REST endpoints above
+remain authoritative. Events may be missed (disconnect, Redis
+unavailable, a slow consumer, an API restart); there is no
+replay-on-reconnect. The documented recovery pattern:
 
-Example:
+```text
+connect -> receive live events
+   |
+disconnect
+   |
+reconnect -> fetch current state via REST -> resume the live stream
+```
+
+### Authentication
+
+Authenticates with the same management API key as every other endpoint
+(ADR-010/011) — never a separate mechanism. Two paths:
+
+- `Authorization: Bearer <key>` header at the upgrade request (any
+  client that can set arbitrary headers). Validated before the
+  connection upgrades: an invalid/revoked/expired/unknown key or an
+  exhausted rate-limit bucket gets a real HTTP `401`/`429`, and the
+  socket never upgrades.
+- No header — for a native browser `WebSocket`, which cannot set one.
+  The connection upgrades, then has a bounded window
+  (`WS_AUTH_TIMEOUT_MS`, default 5s) to send exactly one message:
+  ```json
+  { "type": "auth", "token": "relay_<prefix>_<secret>" }
+  ```
+  before being authenticated through the identical mechanism. No auth
+  message, an invalid one, or a malformed one all close the connection
+  with code `4401`; a rate-limited attempt closes with `4429`.
+
+There is **no query-parameter credential** — a raw API key is never put
+in a URL, which would otherwise risk being recorded in access logs,
+proxy logs, or browser history.
+
+The authenticated project is derived from the key exactly as for every
+REST endpoint; there is no client-supplied project selector (a
+`projectId` query parameter, for example, is not read).
+
+### Connection limits and rejection
+
+`WS_MAX_TOTAL_CONNECTIONS` and `WS_MAX_CONNECTIONS_PER_PROJECT` (env,
+defaults 500 / 50) bound resource usage. An over-limit connection is
+rejected with HTTP `503` (header path, before upgrading) or WebSocket
+close code `4503` (first-message path, after upgrading).
+
+### Heartbeat
+
+The server pings every open connection every `WS_HEARTBEAT_INTERVAL_MS`
+(default 30s). A connection that hasn't ponged since the previous ping
+is terminated the next time this fires — worst-case detection is close
+to 2x the interval, never unbounded.
+
+### Backpressure
+
+Each connection's `bufferedAmount` (bytes not yet flushed to the OS
+socket) is checked before every send. A connection over
+`WS_MAX_BUFFERED_BYTES` (default 1 MiB) is treated as a slow consumer:
+that one event is dropped and the connection is disconnected — every
+other connection's delivery is unaffected. The server never blocks
+waiting for a slow socket to drain.
+
+### Event schema
+
+A stable, versioned envelope:
 
 ```json
 {
-  "type": "delivery.updated",
-  "timestamp": "2026-01-01T00:00:00Z",
+  "version": 1,
+  "type": "delivery.succeeded",
+  "timestamp": "2026-01-01T00:00:00.000Z",
   "data": {
-    "deliveryId": "del_01...",
-    "status": "succeeded"
+    "id": "...",
+    "eventId": "...",
+    "destinationId": "...",
+    "status": "succeeded",
+    "attemptCount": 1
   }
 }
 ```
+
+`type` is one of: `delivery.pending`, `delivery.in_flight`,
+`delivery.succeeded`, `delivery.failed`, `delivery.dead`,
+`delivery.replayed`. One `data` shape across every type —
+`delivery.replayed` additionally includes `replayedFrom` (the original
+delivery's ID):
+
+```json
+{
+  "type": "delivery.replayed",
+  "data": {
+    "id": "del_new",
+    "eventId": "...",
+    "destinationId": "...",
+    "status": "pending",
+    "attemptCount": 0,
+    "replayedFrom": "del_original"
+  }
+}
+```
+
+Payload details (headers, response bodies, the raw webhook payload) are
+never included — fetch those through the authenticated REST API
+(`GET /api/v1/deliveries/:id`, `.../attempts`, `.../payload`) when
+needed. No signing secrets, API keys, Authorization headers, or cookies
+are ever present in an event.
+
+### Subscriptions
+
+A connection receives every event for its authenticated project — there
+is no per-destination, per-source, or per-event-type filter. A future
+dashboard can filter client-side; this avoids a second authorization
+surface.
 
 ## Operations
 

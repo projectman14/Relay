@@ -104,6 +104,28 @@ Worker:
 This prevents a worker saturation event from automatically becoming an API
 latency incident.
 
+## 5a. WebSocket live events (ADR-012)
+
+```text
+delivery state change (API or worker, after PostgreSQL commit)
+       |
+       v
+  Redis pub/sub (relay:events, one global channel)
+       |
+       v
+each API instance's broadcaster (dedicated subscriber connection)
+       |
+       v
+that instance's own authenticated, project-scoped connections
+```
+
+`GET /api/v1/events/stream` is a live notification/read-model channel
+only — never a source of truth, never on the correctness path of
+ingestion, delivery execution, retries, DLQ, or replay. If WebSocket,
+Redis pub/sub, or every connected client is unavailable, every other
+part of the system keeps working identically. See ADR-012 for the full
+design; docs/05-API.md "WebSocket" for the wire contract.
+
 ## 6. Destination isolation
 
 ```text

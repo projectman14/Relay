@@ -13,6 +13,7 @@ export type { RelayRedisConfig } from './client.js';
 
 export {
   authRateLimitKey,
+  DELIVERY_EVENTS_CHANNEL,
   destinationCircuitKey,
   destinationCircuitProbeKey,
   destinationConcurrencyKey,
@@ -61,3 +62,9 @@ export type {
   RecordCircuitOutcomeResult,
   RecordDestinationCircuitOutcomeInput,
 } from './destination-circuit.js';
+
+export { publishDeliveryEvent } from './event-publisher.js';
+export type { DeliveryEventEnvelope } from './event-publisher.js';
+
+export { subscribeToDeliveryEvents, unsubscribeFromDeliveryEvents } from './event-subscriber.js';
+export type { DeliveryEventListener, DeliveryEventParseErrorListener } from './event-subscriber.js';

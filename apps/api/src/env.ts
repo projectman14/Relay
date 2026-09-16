@@ -34,6 +34,27 @@ const envSchema = z.object({
   AUTH_RATE_LIMIT_PER_SECOND: z.coerce.number().positive().default(5),
   AUTH_RATE_LIMIT_BURST_MULTIPLIER: z.coerce.number().positive().default(10),
   AUTH_RATE_LIMIT_BUCKET_TTL_SECONDS: z.coerce.number().int().positive().default(300),
+  /** WebSocket live-event stream (ADR-012, docs/05-API.md "WebSocket"). */
+  /** Server ping cadence; a connection silent since the previous ping is
+   * dropped the next time this fires (~2x this value worst case). */
+  WS_HEARTBEAT_INTERVAL_MS: z.coerce.number().int().positive().default(30_000),
+  /** Bounded wait for the browser first-message auth fallback before the
+   * connection is closed unauthenticated. */
+  WS_AUTH_TIMEOUT_MS: z.coerce.number().int().positive().default(5_000),
+  WS_MAX_CONNECTIONS_PER_PROJECT: z.coerce.number().int().positive().default(50),
+  WS_MAX_TOTAL_CONNECTIONS: z.coerce.number().int().positive().default(500),
+  /** Backpressure: a connection whose `bufferedAmount` exceeds this is a
+   * slow consumer and is disconnected rather than allowed to queue
+   * unbounded data. */
+  WS_MAX_BUFFERED_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(1024 * 1024),
+  /** `@fastify/websocket`'s `maxPayload` — this endpoint only ever
+   * expects one small JSON auth message from a client, never large
+   * frames. */
+  WS_MAX_MESSAGE_BYTES: z.coerce.number().int().positive().default(4096),
 });
 
 export type Env = z.infer<typeof envSchema>;

@@ -10,10 +10,14 @@
  * concerns itself, per CLAUDE.md "Architecture boundaries": apps/api is
  * "application orchestration," not where business rules or SQL live.
  *
- * Redis is never consulted here (docs/02-ARCHITECTURE.md "Ingest path":
- * "If Redis is unavailable after commit, the provider still receives
- * success because the durable work exists in PostgreSQL") — scheduling is
- * a later PR's concern entirely.
+ * Redis is never consulted for the ingestion decision itself
+ * (docs/02-ARCHITECTURE.md "Ingest path": "If Redis is unavailable after
+ * commit, the provider still receives success because the durable work
+ * exists in PostgreSQL") — this function returns `createdDeliveries`
+ * purely so `route.ts` can best-effort publish `delivery.pending`
+ * WebSocket notifications (ADR-012) AFTER this function has already
+ * returned a successful, durably-committed result; it never blocks or
+ * conditions the ingest outcome on Redis.
  */
 
 import { createPendingDelivery, generateUlid } from '@relay/core';
@@ -22,6 +26,7 @@ import {
   ingestEvent,
   isSourceExpired,
   listActiveDestinationsForSource,
+  type DeliveryInsertRow,
   type NewDeliveryInput,
   type RelayDb,
 } from '@relay/db';
@@ -32,7 +37,7 @@ import { decryptSecret } from '../secrets.js';
 import { extractDedupKey } from './dedup-key.js';
 
 export type IngestWebhookOutcome =
-  | { kind: 'created'; eventId: string }
+  | { kind: 'created'; eventId: string; projectId: string; createdDeliveries: DeliveryInsertRow[] }
   | { kind: 'duplicate'; eventId: string }
   | { kind: 'rejected'; reason: RejectionReason; message: string };
 
@@ -147,5 +152,10 @@ export async function ingestWebhook(
 
   return result.duplicate
     ? { kind: 'duplicate', eventId: result.event.id }
-    : { kind: 'created', eventId: result.event.id };
+    : {
+        kind: 'created',
+        eventId: result.event.id,
+        projectId: source.projectId,
+        createdDeliveries: result.createdDeliveries,
+      };
 }

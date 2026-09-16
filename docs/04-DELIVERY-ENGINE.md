@@ -330,3 +330,22 @@ Redis is best-effort and never part of the replay transaction. If Redis
 scheduling fails, the delivery is already durably `pending` with a
 correct `next_attempt_at` — reconciliation recovers it on its normal
 schedule, exactly as for any other delivery missing from Redis.
+
+## WebSocket live events (ADR-012)
+
+Every state machine transition above (`PENDING -> IN_FLIGHT`, `IN_FLIGHT
+-> SUCCEEDED/FAILED/PENDING/DEAD`) has a corresponding best-effort
+WebSocket notification (`delivery.pending`, `delivery.in_flight`,
+`delivery.succeeded`, `delivery.failed`, `delivery.dead`), published
+strictly after the transition's PostgreSQL transaction commits, never
+before and never as part of it. A replay's new delivery additionally
+publishes `delivery.replayed` at creation, identifying both the new
+delivery and the original it was replayed from; every subsequent
+transition of that new delivery publishes the same normal events as any
+other delivery — replay is not a distinct notification path.
+
+This is a live read-model/notification convenience only. None of the
+guarantees in this document (durable ingest, at-least-once delivery,
+crash recovery, replay lineage) depend on WebSocket or Redis pub/sub
+being available. See ADR-012 and docs/05-API.md "WebSocket" for the full
+design and wire contract.
