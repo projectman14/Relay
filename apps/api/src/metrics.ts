@@ -14,6 +14,14 @@ export interface IngestMetrics {
   errorsTotal: Counter<'reason'>;
   durationSeconds: Histogram<'result'>;
   payloadBytes: Histogram;
+  /** Not in docs/08-OBSERVABILITY.md's original "Ingest" list — a
+   * documented non-silent extension (same convention as
+   * `relay_delivery_replay_failures_total`): counts post-commit Redis
+   * scheduling failures for newly-created deliveries. These are never
+   * ingestion failures (the HTTP response already succeeded) — this
+   * exists purely so an operator can see "immediate scheduling degraded
+   * to the reconciliation backstop" instead of it disappearing silently. */
+  scheduleFailuresTotal: Counter;
 }
 
 /** `result` is bounded: exactly "created" | "duplicate" | "rejected". */
@@ -61,5 +69,18 @@ export function createIngestMetrics(registry: Registry = new Registry()): Ingest
     registers: [registry],
   });
 
-  return { registry, requestsTotal, errorsTotal, durationSeconds, payloadBytes };
+  const scheduleFailuresTotal = new Counter({
+    name: 'relay_ingest_schedule_failures_total',
+    help: 'Total failures scheduling a newly-created delivery into Redis immediately after ingest commit (reconciliation recovers these).',
+    registers: [registry],
+  });
+
+  return {
+    registry,
+    requestsTotal,
+    errorsTotal,
+    durationSeconds,
+    payloadBytes,
+    scheduleFailuresTotal,
+  };
 }

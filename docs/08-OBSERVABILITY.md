@@ -26,6 +26,10 @@ useful in logs.
 - `relay_ingest_errors_total`
 - `relay_ingest_duration_seconds`
 - `relay_ingest_payload_bytes`
+- `relay_ingest_schedule_failures_total` — post-commit Redis scheduling
+  failures for newly-created deliveries; never an ingestion failure (the
+  HTTP response already succeeded by the time this can occur) —
+  reconciliation recovers these on its normal interval.
 
 ### Delivery
 - `relay_deliveries_total`
