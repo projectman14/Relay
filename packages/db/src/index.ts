@@ -51,6 +51,13 @@ export type { EventDeliverySummary, EventDetail, ListEventsInput } from './queri
 export { findEventForProject, getEventPayload, listEventsForProject } from './queries/events.js';
 
 export type {
+  BootstrapFirstProjectAndKeyInput,
+  BootstrapFirstProjectAndKeyResult,
+  ProjectRow,
+} from './queries/projects.js';
+export { bootstrapFirstProjectAndKey, hasAnyProject } from './queries/projects.js';
+
+export type {
   CreateSourceInput,
   ListSourcesInput,
   SourceRow,

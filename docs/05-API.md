@@ -59,20 +59,20 @@ to the caller's authenticated project — a source belonging to a
 different project is indistinguishable from a nonexistent one (uniform
 `404`).
 
-- `POST /api/v1/sources` — `name` (required), `provider` (required),
-  `signingSecret` (optional plaintext; encrypted at rest before
-  persistence, never stored or returned as plaintext), `expiresAt`
-  (optional ISO 8601). Returns `201` with metadata only — the plaintext
-  secret and its ciphertext are never included in any response, on this
-  or any other route below.
+- `POST /api/v1/sources` — `name` (required), `provider` (required —
+  see "Supported providers" below), `signingSecret` (optional plaintext;
+  encrypted at rest before persistence, never stored or returned as
+  plaintext), `expiresAt` (optional ISO 8601). Returns `201` with
+  metadata only — the plaintext secret and its ciphertext are never
+  included in any response, on this or any other route below.
 - `GET /api/v1/sources` — keyset-paginated (ADR-008), `?limit` (max 100,
   default 20), `?cursor`.
 - `GET /api/v1/sources/:id` — `404` if nonexistent or belongs to another
   project.
-- `PATCH /api/v1/sources/:id` — partial update: `name`, `provider`,
-  `signingSecret` (re-encrypts and replaces the stored secret),
-  `expiresAt` (send `null` explicitly to clear it). Request body must
-  contain at least one field.
+- `PATCH /api/v1/sources/:id` — partial update: `name`, `provider` (see
+  "Supported providers" below), `signingSecret` (re-encrypts and
+  replaces the stored secret), `expiresAt` (send `null` explicitly to
+  clear it). Request body must contain at least one field.
 - `DELETE /api/v1/sources/:id` — **soft delete**: sets `expiresAt = now`
   rather than removing the row (every FK referencing `sources.id` is `ON
   DELETE RESTRICT`, so a real delete would fail once the source has ever
@@ -83,6 +83,14 @@ different project is indistinguishable from a nonexistent one (uniform
 
 Response shape (create/get/patch/delete): `{id, name, provider, createdAt,
 expiresAt}`. List: `{sources: [...], nextCursor}`.
+
+**Supported providers**: `provider` is validated on create and update
+against `@relay/verify`'s implemented set. Today that set is exactly
+`["generic"]` (raw-body HMAC-SHA256, ADR-006) — named-provider schemes
+(Stripe, GitHub, Shopify, Twilio, Clerk, etc.) are not implemented yet.
+Submitting any other value returns `400 VALIDATION_ERROR` at creation/
+update time, rather than being accepted and only failing every
+subsequent webhook at ingest time.
 
 ## Destinations
 

@@ -23,7 +23,8 @@
     "db:generate": "pnpm --filter @relay/db db:generate",
     "db:migrate": "pnpm --filter @relay/db db:migrate",
     "db:status": "pnpm --filter @relay/db db:status",
-    "db:reset": "pnpm --filter @relay/db db:reset"
+    "db:reset": "pnpm --filter @relay/db db:reset",
+    "bootstrap": "pnpm --filter @relay/api bootstrap"
   },
   "devDependencies": {
     "@eslint/js": "^9.18.0",
