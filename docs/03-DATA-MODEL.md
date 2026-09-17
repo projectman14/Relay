@@ -145,6 +145,8 @@ Start from actual query patterns:
 - events by project/time;
 - pending deliveries by status/time;
 - destination delivery history;
+- deliveries by event (`deliveries_event_id_idx` — `GET
+  /api/v1/events/:id`'s delivery-summary lookup);
 - attempts by delivery/attempt number.
 
 Do not add indexes without a query or constraint justification.

@@ -1,5 +1,6 @@
-import { closeDb, createDb } from '@relay/db';
-import { connectRedis, createRedisClient, disconnectRedis } from '@relay/redis';
+import { closeDb, createDb, pingDb } from '@relay/db';
+import { connectRedis, createRedisClient, disconnectRedis, pingRedis } from '@relay/redis';
+import { collectDefaultMetrics } from 'prom-client';
 
 import { ClaimLoop } from './claim/claim-loop.js';
 import { loadEnv } from './env.js';
@@ -21,7 +22,12 @@ async function main(): Promise<void> {
   await connectRedis(redis);
 
   const metrics = createSchedulerMetrics();
-  const metricsServer = startMetricsServer(metrics.registry, env.METRICS_PORT);
+  collectDefaultMetrics({ register: metrics.registry });
+  const checkReady = async (): Promise<{ postgres: boolean; redis: boolean }> => {
+    const [postgres, redisOk] = await Promise.all([pingDb(dbHandle), pingRedis(redis)]);
+    return { postgres, redis: redisOk };
+  };
+  const metricsServer = startMetricsServer(metrics.registry, checkReady, env.METRICS_PORT);
   logger.info({ port: env.METRICS_PORT }, 'metrics server listening');
 
   const reconciliationLoop = new ReconciliationLoop({ db: dbHandle.db, redis }, logger, metrics, {
@@ -79,7 +85,23 @@ async function main(): Promise<void> {
 
     logger.info({ signal }, 'shutting down');
     try {
-      claimLoop.stop(); // stops claiming; stops all active lease renewals
+      // Bounded graceful drain (docs/11-OPERATIONS.md "Graceful
+      // shutdown"): stop claiming new work immediately, then give
+      // whatever's already in flight a chance to finish naturally
+      // (its lease keeps renewing throughout — stopClaiming() never
+      // touches active renewal loops). claimLoop.stop() afterward is
+      // the existing, unchanged force-stop: a no-op if drain fully
+      // succeeded, or the fallback that force-stops any renewal loops
+      // still active if the timeout was hit — either way, anything left
+      // running is simply abandoned to the existing lease-expiry/reaper
+      // recovery path, never force-transitioned in PostgreSQL here.
+      claimLoop.stopClaiming();
+      const drained = await claimLoop.drain(env.WORKER_SHUTDOWN_TIMEOUT_MS);
+      logger.info(
+        { drained, remainingInFlight: claimLoop.inFlightCount },
+        drained ? 'all in-flight deliveries drained' : 'shutdown drain timed out',
+      );
+      claimLoop.stop();
       leaseReaperLoop.stop();
       reconciliationLoop.stop();
       await stopMetricsServer(metricsServer);

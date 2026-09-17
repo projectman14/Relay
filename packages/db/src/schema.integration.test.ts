@@ -170,6 +170,7 @@ describe('migrations', () => {
     expect(indexNames.has('events_source_dedup_key_unique')).toBe(true);
     expect(indexNames.has('deliveries_pending_schedulable_idx')).toBe(true);
     expect(indexNames.has('deliveries_destination_created_at_idx')).toBe(true);
+    expect(indexNames.has('deliveries_event_id_idx')).toBe(true);
     expect(indexNames.has('attempts_delivery_attempt_number_unique')).toBe(true);
   });
 });

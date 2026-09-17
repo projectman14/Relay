@@ -115,6 +115,11 @@ processes).
 - CPU where available;
 - Node event-loop lag.
 
+Registered via `prom-client`'s `collectDefaultMetrics` on both `apps/api`
+and `apps/worker`'s shared registry (one call each, alongside the
+existing Relay-specific metrics on the same `/metrics` endpoint — never
+a second registry).
+
 ## Metric cardinality
 
 Do not label metrics with:
@@ -135,6 +140,19 @@ These belong in logs.
 Readiness should be designed per runtime rather than blindly requiring every
 dependency for every process. In particular, ingestion durability should not
 be conceptually dependent on Redis availability.
+
+Both `apps/api` and `apps/worker` implement this. `apps/api`'s `/readyz`
+requires only PostgreSQL — Redis is checked and reported in the response
+body but never gates the ready/not-ready result, since every Redis use on
+the ingest/management path (post-commit scheduling, replay scheduling,
+auth rate limiting, WebSocket events) already tolerates Redis being down.
+`apps/worker`'s `/readyz` requires both PostgreSQL and Redis — unlike the
+API, the worker genuinely cannot do its job (claim or execute a delivery)
+without Redis, since destination admission fails closed when Redis is
+unavailable (docs/04-DELIVERY-ENGINE.md "Redis failure policy"). Each
+dependency check the worker's `/readyz` performs is bounded (2s), so a
+reachable-but-hanging dependency still produces a prompt `503` rather
+than blocking the request indefinitely.
 
 ## Request correlation
 

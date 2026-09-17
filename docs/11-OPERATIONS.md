@@ -32,6 +32,23 @@ Worker:
 - database;
 - Redis;
 - outbound network access.
+- `WORKER_SHUTDOWN_TIMEOUT_MS` (default 30s) — bounds step 3 of
+  "Graceful shutdown" below.
+
+## Health endpoints
+
+API (`API_PORT`) and worker (`METRICS_PORT`) each serve `/healthz` and
+`/readyz`, plus `/metrics`. `/healthz` is liveness only — no dependency
+checks, always `200` while the process is up; safe for a liveness probe.
+`/readyz` is readiness, and is **not** the same check on both processes
+(docs/08-OBSERVABILITY.md "Health"): the API only requires PostgreSQL
+(ingestion durability doesn't depend on Redis — Redis is still reported
+in the response body, just not part of the ready/not-ready decision);
+the worker requires both PostgreSQL and Redis, because it genuinely
+cannot execute any delivery without Redis (destination admission fails
+closed when Redis is unavailable). Each worker `/readyz` dependency
+check is bounded (2s) so a reachable-but-hanging dependency still
+produces a prompt `503`.
 
 ## Graceful shutdown
 
@@ -43,10 +60,18 @@ API:
 5. exit.
 
 Worker:
-1. stop claiming new candidates;
-2. stop starting new HTTP executions;
-3. finish safe in-flight work within bounded time;
-4. rely on leases for anything that cannot finish;
+1. stop claiming new candidates (`ClaimLoop.stopClaiming()`);
+2. stop starting new HTTP executions (implied by 1 — no new claim, no
+   new execution);
+3. finish safe in-flight work within bounded time
+   (`ClaimLoop.drain(WORKER_SHUTDOWN_TIMEOUT_MS)` — each in-flight
+   delivery's lease keeps renewing throughout, so it isn't starved just
+   because shutdown began; a delivery that finishes within the bound
+   persists and releases its lease exactly as it would outside shutdown);
+4. rely on leases for anything that cannot finish (the existing
+   force-stop path, unchanged, abandons whatever the bound didn't cover
+   to the lease reaper — no forced PostgreSQL state transition is ever
+   attempted here);
 5. close dependencies.
 
 ## Common incidents
@@ -61,7 +86,10 @@ Expected:
 - destination admission (concurrency/rate-limit/circuit — docs/04-DELIVERY-ENGINE.md
   "Redis failure policy") fails closed: affected deliveries are rescheduled
   rather than executed unmetered, and no delivery's PostgreSQL state is
-  put at risk.
+  put at risk;
+- the worker's `/readyz` turns `503` (it genuinely cannot execute
+  deliveries without Redis); the API's `/readyz` stays `200` (ingestion
+  keeps accepting and durably persisting webhooks regardless).
 
 ### PostgreSQL unavailable
 

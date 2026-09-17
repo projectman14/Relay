@@ -349,6 +349,15 @@ export const deliveries = pgTable(
     index('deliveries_dead_created_at_idx')
       .on(table.createdAt, table.id)
       .where(sql`${table.status} = 'dead'`),
+    // Event-detail delivery lookup (docs/03-DATA-MODEL.md "Index
+    // strategy"; docs/05-API.md "Events"): `GET /api/v1/events/:id`
+    // (`findEventForProject`, packages/db/src/queries/events.ts) selects
+    // every delivery for one event with a plain `WHERE event_id = :id` —
+    // no other filter or ORDER BY column, so a single-column, non-partial
+    // index (not composite, not partial) is exactly what this query
+    // needs. Without it, that lookup has only the primary key to work
+    // with and scans every row in the table.
+    index('deliveries_event_id_idx').on(table.eventId),
   ],
 );
 
