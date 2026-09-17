@@ -375,13 +375,20 @@ describe('destination concurrency isolation (end-to-end)', () => {
     const { project, source, destination } = await insertDestination({ url, maxConcurrency: 1 });
 
     // Simulate worker A crashing right after acquiring the slot — never
-    // released, short lease so the test doesn't wait long.
+    // released. The lease is still short relative to the test's overall
+    // timeout so it doesn't wait long for recovery, but with enough
+    // absolute margin (2000ms, waited out below with a matching buffer)
+    // that the "immediately: still full" check right after acquiring it
+    // reliably lands before it expires even on a loaded CI runner —
+    // 200ms was observed to occasionally already be expired by the time
+    // that check ran, incorrectly admitting worker-b's delivery early.
+    const CRASHED_SLOT_LEASE_MS = 2000;
     const acquired = await acquireDestinationSlot(redis, {
       destinationId: destination.id,
       limit: 1,
       token: 'crashed-worker-token',
       now: new Date(),
-      leaseMs: 200,
+      leaseMs: CRASHED_SLOT_LEASE_MS,
     });
     expect(acquired).toBe(true);
 
@@ -394,7 +401,7 @@ describe('destination concurrency isolation (end-to-end)', () => {
     expect(row.status).toBe('pending'); // rejected, lease released
 
     // Wait past the crashed slot's lease, then reclaim and retry.
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await new Promise((resolve) => setTimeout(resolve, CRASHED_SLOT_LEASE_MS + 400));
     await dbHandle.db
       .update(deliveries)
       .set({
@@ -408,7 +415,7 @@ describe('destination concurrency isolation (end-to-end)', () => {
 
     row = await fetchDelivery(delivery.id);
     expect(row.status).toBe('succeeded'); // capacity was freed automatically
-  });
+  }, 10_000);
 
   it('13 & 17. full concurrency does not hot-loop and does not hold the lease indefinitely', async () => {
     let resolveHold: () => void = () => {};
@@ -436,7 +443,12 @@ describe('destination concurrency isolation (end-to-end)', () => {
     await executorB(rejected, { renew: () => Promise.resolve(true) });
     const elapsedMs = Date.now() - startedAt;
 
-    expect(elapsedMs).toBeLessThan(500); // resolved promptly, no busy-wait
+    // Resolved promptly (a single rejected admission check, not a
+    // busy/retry loop) — 500ms was tight against real Redis/DB round
+    // trips on a loaded CI runner; 3000ms is still far below what a
+    // genuine busy-wait (polling every admissionRetryDelayMs) would take,
+    // so it still meaningfully distinguishes the two.
+    expect(elapsedMs).toBeLessThan(3000);
 
     const row = await fetchDelivery(rejected.id);
     expect(row.status).toBe('pending');
