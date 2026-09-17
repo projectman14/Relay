@@ -588,6 +588,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a source/destination that already has real event/delivery/attempt
   history succeeds with no foreign-key violation and leaves that history
   completely untouched.
+- Event inspection API: `GET /api/v1/events`, `GET /api/v1/events/:id`,
+  `GET /api/v1/events/:id/payload` — read-only, closing a real
+  inspectability gap: an event ingested for a source with no
+  currently-configured destinations gets zero delivery rows, and until
+  now such an event's payload was unreachable through any API endpoint
+  (`GET /api/v1/deliveries/:id/payload` is keyed by a delivery ID that
+  doesn't exist for it). The new payload endpoint queries `events`
+  directly, so every ingested event — regardless of delivery count — is
+  now fully inspectable: listed, fetched, and its exact raw payload
+  retrieved byte-for-byte, never re-serialized. List supports
+  `sourceId`/`dedupKey`/`receivedAfter`/`receivedBefore` filters plus
+  `destinationId`/`deliveryStatus`, which are explicitly delivery-based
+  ("this event has at least one delivery matching X," using `EXISTS`
+  semi-joins so events stay unique and pagination stays correct — never
+  a join that would duplicate or widen the outer result), documented as
+  such since an event has no single status of its own. Event detail
+  includes a bounded summary of every delivery the event fanned out to
+  (never the full attempt history or payload). `packages/db` gained
+  `listEventsForProject`/`findEventForProject`/`getEventPayload`. No new
+  database migration — the existing `events_project_received_at_idx`
+  already supports the primary project/time keyset-pagination path.
+  Event-level replay (`POST /api/v1/events/:id/replay`) remains
+  explicitly out of scope, unchanged from its prior "not yet
+  implemented" status — a distinct, broader operation deserving its own
+  design decision, not bundled into a read-only PR. 53 new tests across
+  `packages/db/src/queries/events.test.ts` (new file, including the
+  exact destination+status combined-matching matrix this filter design
+  requires) and a new `apps/api` integration test file, covering list/
+  get/payload, project isolation, keyset pagination, every filter
+  (individually and combined), sensitive-header redaction, secret
+  absence, and the zero-delivery-event case end-to-end through the real
+  ingestion transaction.
 
 ### Security
 

@@ -47,6 +47,9 @@ export type {
 } from './queries/ingest.js';
 export { ingestEvent } from './queries/ingest.js';
 
+export type { EventDeliverySummary, EventDetail, ListEventsInput } from './queries/events.js';
+export { findEventForProject, getEventPayload, listEventsForProject } from './queries/events.js';
+
 export type {
   CreateSourceInput,
   ListSourcesInput,
