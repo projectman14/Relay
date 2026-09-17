@@ -84,6 +84,19 @@ function listen(handler: Handler): Promise<string> {
   });
 }
 
+/** Polls `predicate` until it's true instead of a fixed sleep, so "has
+ * the in-flight request actually reached the server yet" doesn't depend
+ * on guessing a margin that's safe on every CI runner. */
+async function waitUntil(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
+  const start = Date.now();
+  while (!predicate()) {
+    if (Date.now() - start > timeoutMs) {
+      throw new Error(`waitUntil: condition not met within ${String(timeoutMs)}ms`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 function fakeUlid(): string {
   const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
   const bytes = randomBytes(26);
@@ -328,8 +341,9 @@ describe('destination concurrency isolation (end-to-end)', () => {
       return executor(d, { renew: () => Promise.resolve(true) });
     });
 
-    // Give A's requests a moment to actually occupy their slots.
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    // Wait for A's requests to actually occupy their slots, rather than
+    // guessing a fixed margin that's tight under CI scheduler jitter.
+    await waitUntil(() => aInFlight === 2);
     expect(aInFlight).toBe(2);
 
     // B, a completely independent destination, must still complete quickly.
@@ -398,7 +412,9 @@ describe('destination concurrency isolation (end-to-end)', () => {
 
   it('13 & 17. full concurrency does not hot-loop and does not hold the lease indefinitely', async () => {
     let resolveHold: () => void = () => {};
+    let holdingRequestReceived = false;
     const url = await listen((req, res) => {
+      holdingRequestReceived = true;
       void new Promise<void>((resolve) => {
         resolveHold = resolve;
       }).then(() => {
@@ -411,7 +427,7 @@ describe('destination concurrency isolation (end-to-end)', () => {
     const holding = await insertClaimedDelivery(project, source, destination.id, 'worker-a');
     const { executor: executorA } = makeExecutor('worker-a', { totalTimeoutMs: 10_000 });
     const holdingExecution = executorA(holding, { renew: () => Promise.resolve(true) });
-    await new Promise((resolve) => setTimeout(resolve, 100)); // let A occupy the slot
+    await waitUntil(() => holdingRequestReceived); // let A occupy the slot
 
     const rejected = await insertClaimedDelivery(project, source, destination.id, 'worker-b');
     const { executor: executorB } = makeExecutor('worker-b');
@@ -434,7 +450,9 @@ describe('destination concurrency isolation (end-to-end)', () => {
 
   it('14 & 16. concurrency-full rejection creates no attempt row and does not increment attempt_count', async () => {
     let resolveHold: () => void = () => {};
+    let holdingRequestReceived = false;
     const url = await listen((req, res) => {
+      holdingRequestReceived = true;
       void new Promise<void>((resolve) => {
         resolveHold = resolve;
       }).then(() => {
@@ -447,7 +465,7 @@ describe('destination concurrency isolation (end-to-end)', () => {
     const holding = await insertClaimedDelivery(project, source, destination.id, 'worker-a');
     const { executor: executorA } = makeExecutor('worker-a', { totalTimeoutMs: 10_000 });
     const holdingExecution = executorA(holding, { renew: () => Promise.resolve(true) });
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await waitUntil(() => holdingRequestReceived); // let A occupy the slot
 
     const rejected = await insertClaimedDelivery(project, source, destination.id, 'worker-b', {
       attemptCount: 2,
