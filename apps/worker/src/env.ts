@@ -27,6 +27,16 @@ const envSchema = z.object({
 
   METRICS_PORT: z.coerce.number().int().positive().default(9091),
 
+  /** Graceful shutdown (docs/11-OPERATIONS.md "Graceful shutdown"): how
+   * long SIGTERM/SIGINT waits for in-flight deliveries to finish
+   * naturally before falling back to the existing force-stop path (which
+   * leaves anything still running for the lease reaper to recover). Set
+   * comfortably above `HTTP_TOTAL_TIMEOUT_MS` below, since a single
+   * legitimate execution can itself take that long — this bounds how
+   * many concurrently in-flight executions the process waits for, not
+   * any one execution's own timeout. */
+  WORKER_SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
+
   /**
    * Claim/lease config. docs/04-DELIVERY-ENGINE.md documents the claim
    * and lease-recovery *mechanism* but not these specific

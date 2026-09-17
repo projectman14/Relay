@@ -55,6 +55,11 @@ export class ClaimLoop {
   readonly #metrics: SchedulerMetrics;
   readonly #options: Required<ClaimLoopOptions>;
   readonly #activeLeases = new Map<string, LeaseRenewalLoop>();
+  /** Every currently-running `#processCandidate` call (claim attempt
+   * through execution completion), tracked purely so graceful shutdown
+   * (`drain`, below) can wait for them — never consulted by the claim
+   * path itself. */
+  readonly #inFlight = new Set<Promise<void>>();
 
   #timer: NodeJS.Timeout | null = null;
   #stopped = true;
@@ -115,6 +120,58 @@ export class ClaimLoop {
     return this.#activeLeases.size;
   }
 
+  /** Number of `#processCandidate` calls currently running (claim
+   * attempt through execution completion) — used by tests and by
+   * `drain`'s own bookkeeping to observe in-flight work. */
+  get inFlightCount(): number {
+    return this.#inFlight.size;
+  }
+
+  /**
+   * Graceful-shutdown step 1: stops asking Redis for new candidates —
+   * the polling timer halts immediately, exactly like `stop()`'s own
+   * timer-clearing — but, unlike `stop()`, leaves every active lease's
+   * renewal loop running untouched. A candidate already in the middle of
+   * `#processCandidate` keeps executing and keeps its lease renewed for
+   * as long as it legitimately takes; only the *next* poll is prevented.
+   * Idempotent — safe to call multiple times or alongside `stop()`.
+   */
+  stopClaiming(): void {
+    this.#stopped = true;
+    if (this.#timer) {
+      clearTimeout(this.#timer);
+      this.#timer = null;
+    }
+  }
+
+  /**
+   * Graceful-shutdown step 2: waits, bounded by `timeoutMs`, for every
+   * currently in-flight `#processCandidate` call to finish naturally —
+   * each keeps renewing its own lease throughout (see `stopClaiming`),
+   * so a legitimately-slow-but-alive execution isn't starved just
+   * because shutdown began. Call `stopClaiming()` first so no new work
+   * starts arriving while this waits.
+   *
+   * Returns `true` if every in-flight execution finished within the
+   * bound, `false` if the bound was hit with executions still running.
+   * Either way this never throws and never forces anything — on `false`,
+   * the caller is expected to fall back to `stop()` (unchanged, existing
+   * behavior: force-stops remaining renewal loops so the process can
+   * proceed to close its dependencies), leaving whatever didn't finish
+   * for the existing lease-expiry/reaper recovery path, exactly as
+   * before `drain` existed. No unsafe forced PostgreSQL state transition
+   * is ever attempted here.
+   */
+  async drain(timeoutMs: number): Promise<boolean> {
+    if (this.#inFlight.size === 0) return true;
+
+    const allSettled = Promise.allSettled([...this.#inFlight]).then(() => true as const);
+    const timedOut = new Promise<false>((resolve) => {
+      setTimeout(() => resolve(false), timeoutMs);
+    });
+    return Promise.race([allSettled, timedOut]);
+  }
+
   #scheduleNext(delayMs: number): void {
     if (this.#stopped) return;
     this.#timer = setTimeout(() => void this.#tick(), delayMs);
@@ -140,7 +197,7 @@ export class ClaimLoop {
       );
       this.#metrics.schedulerClaimsTotal.inc(candidateIds.length);
 
-      await Promise.all(candidateIds.map((id) => this.#processCandidate(id)));
+      await Promise.all(candidateIds.map((id) => this.#trackInFlight(this.#processCandidate(id))));
 
       this.#consecutiveFailures = 0;
     } catch (error) {
@@ -160,6 +217,18 @@ export class ClaimLoop {
       this.#tickInProgress = false;
       this.#scheduleNext(nextDelayMs);
     }
+  }
+
+  /** Registers `promise` in `#inFlight` for the duration of its
+   * settlement — the tracking `drain` waits on. Never affects the
+   * promise's own resolution/rejection. */
+  #trackInFlight(promise: Promise<void>): Promise<void> {
+    this.#inFlight.add(promise);
+    const untrack = (): void => {
+      this.#inFlight.delete(promise);
+    };
+    promise.then(untrack, untrack);
+    return promise;
   }
 
   async #processCandidate(deliveryId: string): Promise<void> {

@@ -688,6 +688,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tests (signature verification, deduplication, zero-destination events,
   raw-body fidelity, WebSocket publication, the database-failure case)
   pass unmodified.
+- Worker/API operational hardening: graceful worker shutdown, worker
+  `/healthz`/`/readyz`, corrected API `/readyz` semantics, default
+  Prometheus runtime metrics on both processes, and a
+  `deliveries.event_id` index.
+  - Graceful worker shutdown (`apps/worker/src/claim/claim-loop.ts`):
+    new `ClaimLoop.stopClaiming()` (halts new candidate polling only,
+    leaves active lease renewal loops running) and `ClaimLoop.drain
+    (timeoutMs)` (bounded wait for in-flight executions to finish
+    naturally, each still renewing its own lease throughout). Wired into
+    `apps/worker/src/index.ts`'s shutdown sequence, ahead of the
+    existing (unchanged) `stop()`, which remains the force-stop
+    fallback if the drain bound is hit — nothing here ever forces a
+    PostgreSQL state transition; anything not drained in time is simply
+    left for the existing lease-expiry/reaper recovery path, exactly as
+    before this PR. New `WORKER_SHUTDOWN_TIMEOUT_MS` env var (default
+    30s).
+  - Worker `GET /healthz` (liveness, no dependency checks) and
+    `GET /readyz` (readiness) added to the existing `/metrics` HTTP
+    server (`apps/worker/src/metrics-server.ts`) — no second server.
+    The worker's readiness semantics are deliberately *not* copied from
+    the API's: the worker requires both PostgreSQL and Redis (it cannot
+    execute any delivery without Redis, since destination admission
+    fails closed when Redis is unavailable), each check bounded at 2s so
+    a hanging dependency still produces a prompt `503`.
+  - API `GET /readyz` (`apps/api/src/app.ts`) now requires only
+    PostgreSQL — Redis is still checked and reported in the response
+    body, but no longer gates the ready/not-ready result, matching
+    docs/08-OBSERVABILITY.md's already-documented "ingestion durability
+    should not be conceptually dependent on Redis availability" (a
+    contradiction this closes, not a new decision — every Redis use on
+    the ingest/management path already tolerates Redis being down).
+  - `collectDefaultMetrics` (`prom-client`) registered once on each of
+    `apps/api` and `apps/worker`'s existing shared `Registry` — process
+    memory/CPU/event-loop-lag now appear on both `/metrics` endpoints
+    alongside the existing Relay-specific metrics; no second registry,
+    no metric renamed or removed.
+  - `deliveries_event_id_idx` (`packages/db/src/schema.ts`, migration
+    `0005_big_queen_noir.sql`): a plain, non-partial, single-column
+    index — `findEventForProject`'s delivery lookup
+    (`GET /api/v1/events/:id`) filters only `WHERE event_id = :id`, no
+    other predicate or ORDER BY, so no composite/partial index is
+    warranted. Verified with `EXPLAIN (ANALYZE, BUFFERS)` against a
+    20,000-row seeded table: the planner uses `Index Scan using
+    deliveries_event_id_idx`, not a sequential scan.
+  - Docs: docs/04-DELIVERY-ENGINE.md's "Reconciliation" section no
+    longer attributes lease recovery to reconciliation — that's the
+    separate lease reaper loop (a pre-existing doc/code mismatch this
+    corrects, not a behavior change). docs/11-OPERATIONS.md gained a
+    "Health endpoints" section and names the new env var; its existing
+    "Graceful shutdown" worker steps (already accurate before this PR)
+    now describe what the code actually implements. docs/08-OBSERVABILITY.md
+    and docs/03-DATA-MODEL.md updated to match.
+  - Tests: 4 new `ClaimLoop` unit tests (`stopClaiming`/`drain`, fake
+    timers, no real infra) plus a new real-Postgres/Redis/HTTP
+    integration test file (`apps/worker/src/claim/
+    claim-loop-shutdown.integration.test.ts`, 2 tests) proving the
+    real `createDeliveryExecutor` path — not a placeholder — actually
+    drains and persists correctly, and that a never-completing request
+    is bounded rather than hung. New `apps/worker/src/metrics-server.test.ts`
+    (11 tests, including two against real PostgreSQL/Redis). Three new
+    real-infra `apps/api/src/app.test.ts` `/readyz` cases (Postgres+Redis
+    up; Postgres up+Redis down; Postgres down). No apps/worker
+    scheduling/admission/retry/circuit-breaker/rate-limiter behavior,
+    no delivery state machine, no schema change beyond the one index,
+    changed.
 
 ### Security
 

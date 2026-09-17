@@ -63,7 +63,9 @@ Lease:
 - has a unique worker owner identifier;
 - has an expiry;
 - may be renewed while a bounded request is executing;
-- is recovered after expiry.
+- is recovered after expiry by the lease reaper (a dedicated periodic
+  loop, `apps/worker/src/reaper/lease-reaper-loop.ts` — a separate
+  mechanism from reconciliation below, on its own interval).
 
 Lease expiry is not itself an HTTP failure.
 
@@ -243,9 +245,14 @@ first place, only to repair what the fast path missed.
 
 It should:
 - re-enqueue pending work that is due and absent from Redis;
-- recover expired leases;
 - ignore/remove stale Redis entries;
 - avoid duplicating durable deliveries.
+
+Recovering expired leases is a separate mechanism — the lease reaper
+(see "Lease lifecycle" above), not reconciliation. The two loops run
+independently, on independent intervals, and neither depends on the
+other; together they cover "a due delivery is missing from Redis" and
+"a claimed delivery's lease expired without being renewed or released."
 
 ## Important crash window
 

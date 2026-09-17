@@ -6,6 +6,7 @@ import type { Redis } from '@relay/redis';
 import { pingRedis } from '@relay/redis';
 import Fastify, { type FastifyError } from 'fastify';
 import { randomUUID } from 'node:crypto';
+import { collectDefaultMetrics } from 'prom-client';
 
 import type { AuthRateLimitConfig } from './auth.js';
 import { apiKeysPlugin } from './api-keys/route.js';
@@ -95,6 +96,12 @@ export async function buildApp(deps: AppDependencies) {
   });
 
   const metrics = createIngestMetrics();
+  // Standard Node/process runtime metrics (docs/08-OBSERVABILITY.md
+  // "Runtime": process memory, CPU, event-loop lag) on the same shared
+  // registry every other apps/api metric already registers to — never a
+  // second registry, so /metrics below exposes these alongside the
+  // existing Relay-specific ones with a single collector call.
+  collectDefaultMetrics({ register: metrics.registry });
   const managementMetrics = createManagementMetrics(metrics.registry);
   const wsMetrics = createWebSocketMetrics(metrics.registry);
   const authRateLimit: AuthRateLimitConfig = {
@@ -118,10 +125,25 @@ export async function buildApp(deps: AppDependencies) {
     return { status: 'ok' };
   });
 
+  // PostgreSQL-only: readiness reflects what the API's core durability
+  // guarantee actually depends on (docs/08-OBSERVABILITY.md "Health":
+  // "designed per runtime rather than blindly requiring every
+  // dependency"). Every Redis use in this process already tolerates
+  // Redis being unavailable without it affecting correctness —
+  // ingestion's post-commit scheduling is fire-and-forget
+  // (docs/02-ARCHITECTURE.md "Ingest path"; PR21), replay's scheduling
+  // call is the same best-effort shape, auth rate limiting fails *open*
+  // on a Redis error rather than locking operators out (`auth.ts`), and
+  // WebSocket live events are documented best-effort. None of that is an
+  // essential dependency for "is this process ready to accept and
+  // durably persist a webhook" — so a Redis outage alone must not pull
+  // the API out of a load balancer's rotation. Redis is still checked
+  // and reported here so operators can see it's degraded even though it
+  // doesn't affect the ready/not-ready determination.
   app.get('/readyz', async (_request, reply) => {
     const [dbOk, redisOk] = await Promise.all([pingDb(db), pingRedis(redis)]);
 
-    const ready = dbOk && redisOk;
+    const ready = dbOk;
     const body = {
       status: ready ? 'ready' : 'not-ready',
       dependencies: {

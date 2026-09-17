@@ -194,4 +194,113 @@ describe('ClaimLoop', () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(renewLeaseFn.mock.calls.length).toBe(callsAtStop); // renewal loop for the still-"executing" delivery also stopped
   });
+
+  describe('graceful shutdown: stopClaiming() / drain()', () => {
+    it('stopClaiming() halts new claim attempts but leaves an in-flight execution and its lease renewal running', async () => {
+      const claimCandidatesFn = vi
+        .fn()
+        .mockResolvedValueOnce(['delivery-1'])
+        .mockResolvedValue(['should-never-be-claimed']);
+      const claimDeliveryFn = vi.fn().mockResolvedValue({ id: 'delivery-1' });
+      const renewLeaseFn = vi.fn().mockResolvedValue(true);
+      const execute = vi.fn().mockImplementation(() => new Promise<void>(() => {})); // never resolves
+      const { loop } = makeLoop({
+        claimCandidatesFn: claimCandidatesFn as never,
+        claimDeliveryFn: claimDeliveryFn as never,
+        renewLeaseFn: renewLeaseFn as never,
+        execute,
+        renewalIntervalMs: 10,
+      });
+
+      loop.start();
+      await vi.advanceTimersByTimeAsync(5);
+      expect(loop.activeLeaseCount).toBe(1);
+      expect(loop.inFlightCount).toBe(1);
+
+      loop.stopClaiming();
+      const claimAttemptsAtStop = claimDeliveryFn.mock.calls.length;
+
+      // No new candidate is ever claimed after this point...
+      await vi.advanceTimersByTimeAsync(100);
+      expect(claimDeliveryFn.mock.calls.length).toBe(claimAttemptsAtStop);
+
+      // ...but the already-in-flight execution's lease keeps renewing —
+      // stopClaiming() never touches active renewal loops.
+      expect(loop.activeLeaseCount).toBe(1);
+      expect(loop.inFlightCount).toBe(1);
+      expect(renewLeaseFn.mock.calls.length).toBeGreaterThan(0);
+    });
+
+    it('drain() resolves true once the in-flight execution finishes naturally, well within the bound', async () => {
+      const claimCandidatesFn = vi.fn().mockResolvedValueOnce(['delivery-1']).mockResolvedValue([]);
+      const claimDeliveryFn = vi.fn().mockResolvedValue({ id: 'delivery-1' });
+      const renewLeaseFn = vi.fn().mockResolvedValue(true);
+      let resolveExecute: () => void = () => {};
+      const execute = vi.fn().mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveExecute = resolve;
+          }),
+      );
+      const { loop } = makeLoop({
+        claimCandidatesFn: claimCandidatesFn as never,
+        claimDeliveryFn: claimDeliveryFn as never,
+        renewLeaseFn: renewLeaseFn as never,
+        execute,
+      });
+
+      loop.start();
+      await vi.advanceTimersByTimeAsync(5);
+      expect(loop.inFlightCount).toBe(1);
+
+      loop.stopClaiming();
+      const drainPromise = loop.drain(10_000);
+
+      // The delivery finishes naturally, comfortably inside the bound.
+      resolveExecute();
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(await drainPromise).toBe(true);
+      expect(loop.inFlightCount).toBe(0);
+    });
+
+    it('drain() resolves false after the bound when in-flight work never finishes, without hanging indefinitely', async () => {
+      const claimCandidatesFn = vi.fn().mockResolvedValueOnce(['delivery-1']).mockResolvedValue([]);
+      const claimDeliveryFn = vi.fn().mockResolvedValue({ id: 'delivery-1' });
+      const renewLeaseFn = vi.fn().mockResolvedValue(true);
+      const execute = vi.fn().mockImplementation(() => new Promise<void>(() => {})); // never resolves
+      const { loop } = makeLoop({
+        claimCandidatesFn: claimCandidatesFn as never,
+        claimDeliveryFn: claimDeliveryFn as never,
+        renewLeaseFn: renewLeaseFn as never,
+        execute,
+      });
+
+      loop.start();
+      await vi.advanceTimersByTimeAsync(5);
+      expect(loop.inFlightCount).toBe(1);
+
+      loop.stopClaiming();
+      const drainPromise = loop.drain(200);
+      await vi.advanceTimersByTimeAsync(200);
+
+      expect(await drainPromise).toBe(false);
+      // Still in flight — drain() never forces anything; only the
+      // existing stop() (unchanged, tested above) force-stops renewal.
+      expect(loop.inFlightCount).toBe(1);
+      expect(loop.activeLeaseCount).toBe(1);
+
+      // The documented fallback: stop() force-stops the still-active
+      // renewal loop, leaving the abandoned lease for the existing
+      // reaper/lease-expiry recovery path — no unsafe forced DB
+      // transition happens here.
+      loop.stop();
+      expect(loop.activeLeaseCount).toBe(0);
+    });
+
+    it('drain() resolves true immediately when nothing is in flight', async () => {
+      const { loop } = makeLoop();
+      await expect(loop.drain(5000)).resolves.toBe(true);
+    });
+  });
 });
