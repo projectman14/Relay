@@ -6,6 +6,8 @@
  * Redis logical DB 13 — distinct from every other suite's DB.
  */
 
+import { randomUUID } from 'node:crypto';
+
 import { Redis } from 'ioredis';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
@@ -20,6 +22,23 @@ function withLogicalDb(url: string, db: number): string {
   return parsed.toString();
 }
 
+/**
+ * `relay:events` is a single global channel by design (ADR-012 — "one
+ * channel, not one per project"), and Redis pub/sub delivery is NOT
+ * scoped by logical DB the way ordinary keys are. When the full
+ * workspace test suite runs (Turborepo fans `packages/redis`, `apps/api`,
+ * and `apps/worker` out as separate concurrent processes against the
+ * same real Redis server), this file's subscriber genuinely receives
+ * real delivery events published by those other suites' own integration
+ * tests, interleaved with whatever this file publishes itself.
+ *
+ * Every test below therefore tags its own envelope with a unique
+ * `data.id` and asserts against messages matching that id specifically,
+ * rather than assuming the channel is exclusively this file's — the
+ * previous version of these tests implicitly assumed exclusive channel
+ * ownership, which was never actually true and is what caused
+ * intermittent CI failures once cross-suite timing lined up badly.
+ */
 function envelope(overrides: Partial<DeliveryEventEnvelope> = {}): DeliveryEventEnvelope {
   return {
     projectId: 'proj_1',
@@ -28,7 +47,7 @@ function envelope(overrides: Partial<DeliveryEventEnvelope> = {}): DeliveryEvent
       type: 'delivery.succeeded',
       timestamp: '2026-01-01T00:00:00.000Z',
       data: {
-        id: 'del_1',
+        id: `del_${randomUUID()}`,
         eventId: 'evt_1',
         sourceId: 'src_1',
         destinationId: 'dest_1',
@@ -40,8 +59,19 @@ function envelope(overrides: Partial<DeliveryEventEnvelope> = {}): DeliveryEvent
   };
 }
 
-function waitForMessage<T>(setup: (resolve: (value: T) => void) => void): Promise<T> {
-  return new Promise((resolve) => setup(resolve));
+function waitUntil(predicate: () => boolean, timeoutMs = 5000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const start = Date.now();
+    const check = setInterval(() => {
+      if (predicate()) {
+        clearInterval(check);
+        resolve();
+      } else if (Date.now() - start > timeoutMs) {
+        clearInterval(check);
+        reject(new Error(`waitUntil timed out after ${timeoutMs}ms`));
+      }
+    }, 10);
+  });
 }
 
 let publisherClient: Redis;
@@ -69,20 +99,12 @@ describe('publishDeliveryEvent / subscribeToDeliveryEvents', () => {
     const received: DeliveryEventEnvelope[] = [];
     await subscribeToDeliveryEvents(subscriberClient, (env) => received.push(env));
 
-    const wait = waitForMessage<void>((resolve) => {
-      const check = setInterval(() => {
-        if (received.length > 0) {
-          clearInterval(check);
-          resolve();
-        }
-      }, 10);
-    });
+    const expected = envelope();
+    await publishDeliveryEvent(publisherClient, expected);
+    await waitUntil(() => received.some((env) => env.event.data.id === expected.event.data.id));
 
-    await publishDeliveryEvent(publisherClient, envelope());
-    await wait;
-
-    expect(received).toHaveLength(1);
-    expect(received[0]).toEqual(envelope());
+    const match = received.find((env) => env.event.data.id === expected.event.data.id);
+    expect(match).toEqual(expected);
   });
 
   it('delivers to multiple independent subscriber connections (multi-instance propagation)', async () => {
@@ -94,19 +116,19 @@ describe('publishDeliveryEvent / subscribeToDeliveryEvents', () => {
       await subscribeToDeliveryEvents(subscriberClient, (env) => receivedA.push(env));
       await subscribeToDeliveryEvents(secondSubscriber, (env) => receivedB.push(env));
 
-      await publishDeliveryEvent(publisherClient, envelope({ projectId: 'proj_multi' }));
+      const expected = envelope({ projectId: 'proj_multi' });
+      await publishDeliveryEvent(publisherClient, expected);
 
-      await new Promise<void>((resolve) => {
-        const check = setInterval(() => {
-          if (receivedA.length > 0 && receivedB.length > 0) {
-            clearInterval(check);
-            resolve();
-          }
-        }, 10);
-      });
+      await waitUntil(
+        () =>
+          receivedA.some((env) => env.event.data.id === expected.event.data.id) &&
+          receivedB.some((env) => env.event.data.id === expected.event.data.id),
+      );
 
-      expect(receivedA[0]?.projectId).toBe('proj_multi');
-      expect(receivedB[0]?.projectId).toBe('proj_multi');
+      const matchA = receivedA.find((env) => env.event.data.id === expected.event.data.id);
+      const matchB = receivedB.find((env) => env.event.data.id === expected.event.data.id);
+      expect(matchA?.projectId).toBe('proj_multi');
+      expect(matchB?.projectId).toBe('proj_multi');
     } finally {
       secondSubscriber.disconnect();
     }
@@ -117,58 +139,48 @@ describe('publishDeliveryEvent / subscribeToDeliveryEvents', () => {
     await subscribeToDeliveryEvents(subscriberClient, (env) => received.push(env));
     await subscriberClient.subscribe('relay:unrelated-channel');
 
-    await publisherClient.publish('relay:unrelated-channel', JSON.stringify(envelope()));
-    // Give any (incorrect) delivery a moment to arrive.
+    const decoy = envelope();
+    await publisherClient.publish('relay:unrelated-channel', JSON.stringify(decoy));
+    // Give any (incorrect) delivery a moment to arrive. `received` may
+    // legitimately contain OTHER suites' real events published to
+    // `relay:events` concurrently (see the module doc comment above) —
+    // what matters is that this specific decoy, published only to the
+    // unrelated channel, never shows up on the delivery-events listener.
     await new Promise((resolve) => setTimeout(resolve, 100));
 
-    expect(received).toHaveLength(0);
+    expect(received.some((env) => env.event.data.id === decoy.event.data.id)).toBe(false);
   });
 
   it('reports a parse error for malformed JSON without throwing', async () => {
     const errors: string[] = [];
+    // Does not throw from `onEvent`: other suites' real, well-formed
+    // envelopes can legitimately arrive on this shared channel
+    // concurrently (see the module doc comment above) and must not be
+    // mistaken for a bug in this test.
     await subscribeToDeliveryEvents(
       subscriberClient,
-      () => {
-        throw new Error('should not be called for malformed input');
-      },
+      () => {},
       (raw) => errors.push(raw),
     );
 
     await publisherClient.publish('relay:events', 'not json');
+    await waitUntil(() => errors.includes('not json'));
 
-    await new Promise<void>((resolve) => {
-      const check = setInterval(() => {
-        if (errors.length > 0) {
-          clearInterval(check);
-          resolve();
-        }
-      }, 10);
-    });
-
-    expect(errors).toEqual(['not json']);
+    expect(errors).toContain('not json');
   });
 
   it('reports a parse error for well-formed JSON that does not match the envelope shape', async () => {
     const errors: string[] = [];
     await subscribeToDeliveryEvents(
       subscriberClient,
-      () => {
-        throw new Error('should not be called for malformed input');
-      },
+      () => {},
       (raw) => errors.push(raw),
     );
 
-    await publisherClient.publish('relay:events', JSON.stringify({ nope: true }));
+    const malformed = JSON.stringify({ nope: true });
+    await publisherClient.publish('relay:events', malformed);
+    await waitUntil(() => errors.includes(malformed));
 
-    await new Promise<void>((resolve) => {
-      const check = setInterval(() => {
-        if (errors.length > 0) {
-          clearInterval(check);
-          resolve();
-        }
-      }, 10);
-    });
-
-    expect(errors).toHaveLength(1);
+    expect(errors).toContain(malformed);
   });
 });
