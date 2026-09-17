@@ -620,6 +620,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (individually and combined), sensitive-header redaction, secret
   absence, and the zero-delivery-event case end-to-end through the real
   ingestion transaction.
+- Fresh-installation bootstrap (`pnpm bootstrap`, `apps/api/src/
+  bootstrap.ts`): closes a real gap where a new installation had no
+  product-facing way to obtain its first management API key — there is
+  no `/api/v1/projects` endpoint, and `POST /api/v1/api-keys` itself
+  requires an authenticated key. The command creates exactly one
+  project and one API key, reusing the same key generation
+  (`apps/api/src/key-format.ts`) and hashing (`apps/api/src/auth.ts`'s
+  `hashApiKey`) every other management key goes through — no second key
+  format or authentication mechanism. Idempotent: `@relay/db`'s new
+  `bootstrapFirstProjectAndKey` treats "does any project already exist"
+  as this installation's bootstrapped signal (there is no project
+  self-service API, so a project can currently only exist via this path
+  or direct manual provisioning) and creates nothing on a second call.
+  No schema migration — `projects`/`api_keys` were already sufficient.
+  `docs/12-DEVELOPMENT.md`'s previous bootstrap instructions were
+  actively wrong (they pointed at `POST /api/v1/api-keys`, which 401s
+  with no existing key) — corrected, along with README.md's quickstart.
+- Source `provider` validation (`apps/api/src/sources/route.ts`): create
+  and update now reject any provider value without an implemented
+  signature verifier (e.g. `"stripe"`) with the ordinary
+  `400 VALIDATION_ERROR`, instead of accepting it and only discovering
+  the gap later when every webhook to that source silently 500s at
+  ingest time. `@relay/verify` gained `SUPPORTED_PROVIDERS` (currently
+  `["generic"]`) as the single source of truth both the Zod schema and
+  `getVerifierForProvider` are built from, so the two can never drift
+  apart. Existing `"generic"`-provider behavior is unchanged.
+- 14 new tests across `packages/db/src/queries/projects.test.ts` (new
+  file), `apps/api/src/bootstrap.integration.test.ts` (new file — real
+  Postgres/Redis/Fastify, proving bootstrap's generated key actually
+  authenticates against a real endpoint, not just that rows were
+  inserted), `packages/verify/src/index.test.ts` (new file), and new
+  cases in `apps/api/src/sources/route.integration.test.ts` for
+  provider rejection on both create and update.
 
 ### Security
 
@@ -689,6 +722,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `http(s)://` only) with no SSRF/private-network blocking — a
   documented, intentional self-hosted-MVP scope boundary
   (docs/06-SECURITY.md "SSRF"; ADR-015), not an oversight.
+- Bootstrap credential handling (`apps/api/src/bootstrap.ts`): the
+  plaintext key is generated in-process, hashed before the single
+  database write, and printed to the terminal exactly once — never
+  logged via `pino`/`request.log` (there is no request; this runs
+  outside the Fastify app entirely), never written to disk, never
+  passed to `@relay/db` in plaintext form (only the hash and the
+  non-secret prefix are). Normal `requireAuth` behavior, project
+  isolation, and every other existing authentication guarantee are
+  unchanged — bootstrap writes to the same `api_keys`/`projects` tables
+  through a new, narrowly-scoped `@relay/db` function
+  (`bootstrapFirstProjectAndKey`), not a second authentication path; the
+  key it creates authenticates through the exact same `requireAuth` ->
+  `findActiveApiKeyByHash` lookup as any other key.
 
 ### Architecture
 

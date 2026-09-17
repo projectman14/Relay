@@ -24,11 +24,53 @@ pnpm install
 cp .env.example .env
 docker compose up -d
 pnpm db:migrate   # applies the PostgreSQL schema migrations
+pnpm bootstrap    # creates the first project + API key — see "Bootstrap" below
 pnpm dev          # runs apps/api and apps/worker in watch mode, and apps/web via Vite
 ```
 
 `apps/api` serves `GET /healthz` and `GET /readyz` on `API_PORT` (default
 `8080`). `apps/web` serves on `5173` via Vite.
+
+## Bootstrap
+
+There is no `/api/v1/projects` endpoint, and `POST /api/v1/api-keys`
+itself requires an authenticated key — so a fresh installation has no
+way to obtain its first credential through the API. `pnpm bootstrap`
+(`apps/api/src/bootstrap.ts`) is that one-time provisioning step. It
+requires `DATABASE_URL` to already be reachable (run it after
+`pnpm db:migrate`, before starting `apps/api`).
+
+```bash
+pnpm bootstrap
+```
+
+1. **What it creates**: exactly one project (default name `Default
+   Project`) and one management API key (default name `Bootstrap Key`)
+   for that project, using the same key generation
+   (`apps/api/src/key-format.ts`) and hashing (`apps/api/src/auth.ts`'s
+   `hashApiKey`) every other key goes through — this key is
+   indistinguishable, in the database, from one created normally via
+   `POST /api/v1/api-keys` afterward.
+2. **Where the key is displayed**: printed directly to the terminal the
+   command was run in.
+3. **Shown once**: exactly like a key created via `POST
+   /api/v1/api-keys`, the plaintext value is never persisted anywhere —
+   once the command exits, Relay cannot recover or redisplay it. If you
+   lose it, authenticate with it isn't possible again; use an existing
+   key to create a new one instead (see below).
+4. **Using it**: pass it as `Authorization: Bearer <key>` to the
+   management API, `--api-key`/`RELAY_API_KEY` for `relay listen`, or
+   paste it into the dashboard's sign-in screen.
+5. **Running it again**: `pnpm bootstrap` checks whether any project
+   already exists and, if so, prints that count and creates **nothing**
+   — it is always safe to re-run. Once bootstrapped, create additional
+   keys the normal way: authenticate with an existing key and call
+   `POST /api/v1/api-keys` (or use the dashboard's API Keys page).
+
+Optional environment variables (both have sane defaults — set only if
+you want different names for the first project/key):
+`BOOTSTRAP_PROJECT_NAME`, `BOOTSTRAP_API_KEY_NAME`. These only take
+effect the first time bootstrap actually creates anything.
 
 ## Local infrastructure
 
@@ -79,9 +121,10 @@ pnpm --filter @relay/web dev
 ```
 
 This starts the Vite dev server (default `http://localhost:5173`). Sign
-in with any active Relay management API key (`POST /api/v1/api-keys` via
-the API, or an existing key) — the dashboard has no separate login
-system.
+in with any active Relay management API key — the key from `pnpm
+bootstrap` (see "Bootstrap" above) works for a fresh installation, or
+any key created afterward via `POST /api/v1/api-keys`. The dashboard has
+no separate login system.
 
 **API/WebSocket connection**: in dev, Vite proxies `/api/*` (including
 the WebSocket upgrade) to `VITE_API_URL` (default `http://localhost:8080`

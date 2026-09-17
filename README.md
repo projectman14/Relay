@@ -11,6 +11,8 @@ for local setup.
 pnpm install
 cp .env.example .env
 docker compose up -d
+pnpm db:migrate
+pnpm bootstrap    # creates the first project + API key — printed once, see docs/12-DEVELOPMENT.md "Bootstrap"
 pnpm dev
 ```
 
@@ -93,7 +95,8 @@ pnpm --filter @relay/web dev
 ```
 
 Open the printed URL (default `http://localhost:5173`) and sign in with a
-Relay management API key. See
+Relay management API key — the key printed by `pnpm bootstrap` works for
+a fresh installation. See
 [`docs/12-DEVELOPMENT.md`](docs/12-DEVELOPMENT.md) "Dashboard" for env
 vars and local dev details, and
 [ADR-014](docs/adr/014-operator-dashboard.md) for the architecture behind

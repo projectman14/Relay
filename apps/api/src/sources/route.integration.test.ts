@@ -269,6 +269,52 @@ describe('POST /api/v1/sources', () => {
     expect(res.statusCode).toBe(400);
   });
 
+  it('rejects an unimplemented provider ("stripe") at creation time, before any source exists', async () => {
+    const project = await insertProject();
+    const { rawKey } = await insertApiKey(project.id);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sources',
+      headers: { authorization: `Bearer ${rawKey}` },
+      payload: { name: 's', provider: 'stripe' },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json<ErrorBody>().error.code).toBe('VALIDATION_ERROR');
+
+    // Validation happens before any DB write — no broken source is left behind.
+    const rows = await dbHandle.db.select().from(sources).where(eq(sources.projectId, project.id));
+    expect(rows).toHaveLength(0);
+  });
+
+  it('rejects an arbitrary unknown provider string, not just the "stripe" example', async () => {
+    const project = await insertProject();
+    const { rawKey } = await insertApiKey(project.id);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sources',
+      headers: { authorization: `Bearer ${rawKey}` },
+      payload: { name: 's', provider: 'totally-made-up-provider' },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json<ErrorBody>().error.code).toBe('VALIDATION_ERROR');
+  });
+
+  it('still accepts the implemented "generic" provider unchanged', async () => {
+    const project = await insertProject();
+    const { rawKey } = await insertApiKey(project.id);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sources',
+      headers: { authorization: `Bearer ${rawKey}` },
+      payload: { name: 's', provider: 'generic' },
+    });
+    expect(res.statusCode).toBe(201);
+    expect(res.json<SourceBody>().provider).toBe('generic');
+  });
+
   it('returns 401 without an API key', async () => {
     const res = await app.inject({
       method: 'POST',
@@ -528,6 +574,23 @@ describe('PATCH /api/v1/sources/:id', () => {
       payload: {},
     });
     expect(res.statusCode).toBe(400);
+  });
+
+  it('rejects changing provider to an unimplemented value, leaving the source unchanged', async () => {
+    const project = await insertProject();
+    const { rawKey } = await insertApiKey(project.id);
+    const source = await insertSource(project.id, { provider: 'generic' });
+
+    const res = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/sources/${source.id}`,
+      headers: { authorization: `Bearer ${rawKey}` },
+      payload: { provider: 'stripe' },
+    });
+    expect(res.statusCode).toBe(400);
+
+    const [row] = await dbHandle.db.select().from(sources).where(eq(sources.id, source.id));
+    expect(row!.provider).toBe('generic');
   });
 
   it('returns 404 for a source belonging to another project, and never mutates it', async () => {

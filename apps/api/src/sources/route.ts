@@ -11,6 +11,12 @@
  * see ADR-015 for why (every FK referencing `sources.id` is `ON DELETE
  * RESTRICT`, so a real delete would fail once the source has ever
  * received an event).
+ *
+ * `provider` is validated against `@relay/verify`'s `SUPPORTED_PROVIDERS`
+ * on both create and update — a value with no implemented verifier
+ * (e.g. `"stripe"`) is rejected here with the ordinary `VALIDATION_ERROR`
+ * shape, rather than being accepted and only failing every subsequent
+ * webhook at ingest time with an opaque `unverifiable_provider` 500.
  */
 
 import {
@@ -23,6 +29,7 @@ import {
   type SourceRow,
 } from '@relay/db';
 import type { Redis } from '@relay/redis';
+import { SUPPORTED_PROVIDERS } from '@relay/verify';
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 
@@ -44,9 +51,16 @@ export interface SourcesRouteDependencies {
 const MAX_LIST_PAGE_SIZE = 100;
 const DEFAULT_LIST_PAGE_SIZE = 20;
 
+/** Rejects any provider without an implemented verifier — see this
+ * module's doc comment. `SUPPORTED_PROVIDERS` is non-empty by
+ * construction (`@relay/verify`), so this cast is safe; it exists only
+ * because `z.enum` requires a `[string, ...string[]]` tuple type that
+ * `readonly string[]` doesn't structurally satisfy. */
+const providerSchema = z.enum([...SUPPORTED_PROVIDERS] as [string, ...string[]]);
+
 const createBodySchema = z.object({
   name: z.string().trim().min(1).max(200),
-  provider: z.string().trim().min(1).max(100),
+  provider: providerSchema,
   signingSecret: z.string().min(1).max(1000).optional(),
   expiresAt: z.string().datetime().optional(),
 });
@@ -54,7 +68,7 @@ const createBodySchema = z.object({
 const updateBodySchema = z
   .object({
     name: z.string().trim().min(1).max(200).optional(),
-    provider: z.string().trim().min(1).max(100).optional(),
+    provider: providerSchema.optional(),
     signingSecret: z.string().min(1).max(1000).optional(),
     // Explicit `null` clears the expiration; omitted leaves it unchanged.
     expiresAt: z.string().datetime().nullable().optional(),
