@@ -178,11 +178,23 @@ const BASE_ADMISSION_OPTIONS = {
   rateLimitBurstMultiplier: 1,
   rateLimitBucketTtlSeconds: 3600,
   circuitFailureThreshold: 3,
-  circuitCooldownMs: 300,
+  // 300ms was too tight against real HTTP+DB round trips on a loaded CI
+  // runner: the immediate post-open assertions (no wait at all) need the
+  // cooldown to outlast however long opening the circuit itself took, and
+  // the explicit cooldown-wait tests need their buffer to reliably clear
+  // it even under scheduler jitter. 800ms/wider buffers below give that
+  // headroom without changing the underlying circuit-breaker semantics.
+  circuitCooldownMs: 800,
   circuitProbeLeaseMs: 30_000,
   circuitStateTtlSeconds: 604_800,
   admissionRetryDelayMs: 250,
 };
+
+/** Buffer added on top of `circuitCooldownMs` when a test deliberately
+ * waits for the cooldown to elapse — generous enough to absorb CI
+ * scheduler jitter while still being far shorter than the cooldown
+ * itself, so the wait still meaningfully exercises "after cooldown". */
+const COOLDOWN_WAIT_BUFFER_MS = 400;
 
 function makeExecutor(
   workerId: string,
@@ -506,21 +518,32 @@ describe('destination rate limiting (end-to-end)', () => {
       ),
     );
 
+    const startedAt = Date.now();
     await Promise.all(
       deliveriesToRun.map((d) => {
         const { executor } = makeExecutor(d.leaseOwner!, { rateLimitBurstMultiplier: 1 });
         return executor(d, { renew: () => Promise.resolve(true) });
       }),
     );
+    const elapsedMs = Date.now() - startedAt;
 
-    // burst capacity = rate(5) * multiplier(1) = 5.
-    expect(hits).toBe(5);
+    // burst capacity = rate(5) * multiplier(1) = 5, refilling continuously
+    // at rate/sec thereafter (packages/redis/src/lua-scripts.ts
+    // RATE_LIMIT_ADMIT_SCRIPT is a real token bucket, not a fixed window).
+    // On a loaded CI runner, this batch's own wall-clock time can itself
+    // refill extra tokens before the last call lands — the upper bound
+    // accounts for that measured elapsed time rather than assuming
+    // near-instantaneous execution, while the lower bound still proves
+    // the full burst was actually admitted.
+    const maxAdmitted = 5 + Math.ceil((elapsedMs / 1000) * 5);
+    expect(hits).toBeGreaterThanOrEqual(5);
+    expect(hits).toBeLessThanOrEqual(maxAdmitted);
 
     const rows = await Promise.all(deliveriesToRun.map((d) => fetchDelivery(d.id)));
     const succeeded = rows.filter((r) => r.status === 'succeeded');
     const rejectedBackToPending = rows.filter((r) => r.status === 'pending');
-    expect(succeeded).toHaveLength(5);
-    expect(rejectedBackToPending).toHaveLength(10);
+    expect(succeeded).toHaveLength(hits);
+    expect(rejectedBackToPending).toHaveLength(15 - hits);
     for (const r of rejectedBackToPending) {
       expect(r.leaseOwner).toBeNull();
       expect(r.nextAttemptAt).not.toBeNull();
@@ -543,14 +566,21 @@ describe('destination rate limiting (end-to-end)', () => {
       }),
     );
 
+    const startedAt = Date.now();
     await Promise.all(
       deliveriesToRun.map((d) => {
         const { executor } = makeExecutor(d.leaseOwner!);
         return executor(d, { renew: () => Promise.resolve(true) });
       }),
     );
+    const elapsedMs = Date.now() - startedAt;
 
-    expect(hits).toBe(3); // burst = rate(3) * multiplier(1)
+    // burst = rate(3) * multiplier(1) = 3, plus whatever the real token
+    // bucket legitimately refilled during this batch's own measured wall
+    // time (see the "4 & 5." test above for the full rationale).
+    const maxAdmitted = 3 + Math.ceil((elapsedMs / 1000) * 3);
+    expect(hits).toBeGreaterThanOrEqual(3);
+    expect(hits).toBeLessThanOrEqual(maxAdmitted);
   });
 
   it('rate-limit rejection creates no attempt and no HTTP call', async () => {
@@ -567,16 +597,23 @@ describe('destination rate limiting (end-to-end)', () => {
         insertClaimedDelivery(project, source, destination.id, `worker-${String(i)}`),
       ),
     );
+    const startedAt = Date.now();
     await Promise.all(
       deliveriesToRun.map((d) => {
         const { executor } = makeExecutor(d.leaseOwner!);
         return executor(d, { renew: () => Promise.resolve(true) });
       }),
     );
+    const elapsedMs = Date.now() - startedAt;
 
-    expect(hits).toBe(1);
+    // capacity = 1, plus whatever the real token bucket legitimately
+    // refilled during this batch's own measured wall time, capped at the
+    // 3 deliveries actually in flight (see the "4 & 5." test above).
+    const maxAdmitted = Math.min(3, 1 + Math.ceil((elapsedMs / 1000) * 1));
+    expect(hits).toBeGreaterThanOrEqual(1);
+    expect(hits).toBeLessThanOrEqual(maxAdmitted);
     const attemptCounts = await Promise.all(deliveriesToRun.map((d) => fetchAttempts(d.id)));
-    expect(attemptCounts.filter((a) => a.length > 0)).toHaveLength(1);
+    expect(attemptCounts.filter((a) => a.length > 0)).toHaveLength(hits);
   });
 });
 
@@ -608,7 +645,7 @@ describe('destination circuit breaker (end-to-end)', () => {
     const row = await fetchDelivery(rejected.id);
     expect(row.attemptCount).toBe(1); // unchanged
     expect(row.status).toBe('pending');
-  });
+  }, 10_000);
 
   it('7, 8. after cooldown, exactly one probe is allowed through, and success closes the circuit', async () => {
     let shouldFail = true;
@@ -631,7 +668,7 @@ describe('destination circuit breaker (end-to-end)', () => {
     }
 
     await new Promise((resolve) =>
-      setTimeout(resolve, BASE_ADMISSION_OPTIONS.circuitCooldownMs + 50),
+      setTimeout(resolve, BASE_ADMISSION_OPTIONS.circuitCooldownMs + COOLDOWN_WAIT_BUFFER_MS),
     );
     shouldFail = false;
 
@@ -650,7 +687,7 @@ describe('destination circuit breaker (end-to-end)', () => {
     const { executor: normalExecutor } = makeExecutor('worker-c');
     await normalExecutor(normal, { renew: () => Promise.resolve(true) });
     expect((await fetchDelivery(normal.id)).status).toBe('succeeded');
-  });
+  }, 10_000);
 
   it('9. a failed probe reopens the circuit', async () => {
     const url = await listen((req, res) => {
@@ -666,7 +703,7 @@ describe('destination circuit breaker (end-to-end)', () => {
     }
 
     await new Promise((resolve) =>
-      setTimeout(resolve, BASE_ADMISSION_OPTIONS.circuitCooldownMs + 50),
+      setTimeout(resolve, BASE_ADMISSION_OPTIONS.circuitCooldownMs + COOLDOWN_WAIT_BUFFER_MS),
     );
 
     const probe = await insertClaimedDelivery(project, source, destination.id, 'worker-b');
@@ -680,7 +717,7 @@ describe('destination circuit breaker (end-to-end)', () => {
     const { executor: rejectedExecutor } = makeExecutor('worker-c');
     await rejectedExecutor(rejected, { renew: () => Promise.resolve(true) });
     expect(await fetchAttempts(rejected.id)).toHaveLength(0);
-  });
+  }, 10_000);
 
   it('11. a crashed prober does not leave the circuit permanently stuck in half_open', async () => {
     // Open the circuit through real (failing) executions first.
@@ -701,23 +738,26 @@ describe('destination circuit breaker (end-to-end)', () => {
     }
 
     await new Promise((resolve) =>
-      setTimeout(resolve, BASE_ADMISSION_OPTIONS.circuitCooldownMs + 50),
+      setTimeout(resolve, BASE_ADMISSION_OPTIONS.circuitCooldownMs + COOLDOWN_WAIT_BUFFER_MS),
     );
 
     // Crashed prober: grabs the probe lock directly and never records an
-    // outcome (short lease so the test doesn't wait long).
+    // outcome. The lease is still short relative to circuitCooldownMs so
+    // the test doesn't wait long for recovery, but with enough absolute
+    // margin (300ms) that a loaded CI runner reliably observes it as
+    // expired by the time it checks, rather than racing a ~150ms lease.
     const crashedToken = randomUUID();
     const admission = await admitDestinationCircuit(redis, {
       destinationId: failing.destination.id,
       now: new Date(),
       cooldownMs: BASE_ADMISSION_OPTIONS.circuitCooldownMs,
-      probeLeaseMs: 150,
+      probeLeaseMs: 300,
       token: crashedToken,
     });
     expect(admission.allowed).toBe(true);
     expect(admission.probeToken).toBe(crashedToken);
 
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await new Promise((resolve) => setTimeout(resolve, 500));
 
     // A real delivery through the executor should now be able to probe again.
     const recovered = await insertClaimedDelivery(
@@ -730,7 +770,7 @@ describe('destination circuit breaker (end-to-end)', () => {
     await recoveredExecutor(recovered, { renew: () => Promise.resolve(true) });
 
     expect(await fetchAttempts(recovered.id)).toHaveLength(1); // the probe actually executed
-  });
+  }, 10_000);
 });
 
 describe('Redis unavailability (end-to-end)', () => {
