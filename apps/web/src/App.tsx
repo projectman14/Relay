@@ -1,12 +1,32 @@
-/**
- * Placeholder inspector shell. The React inspector UI (events, deliveries,
- * replay, live stream) is a follow-up feature — see docs/02-ARCHITECTURE.md.
- */
+import { Navigate, Route, Routes } from 'react-router-dom';
+
+import { RequireAuth } from './auth/RequireAuth';
+import { Layout } from './components/Layout';
+import { ApiKeysPage } from './pages/ApiKeysPage';
+import { DeliveriesPage } from './pages/DeliveriesPage';
+import { DeliveryDetailPage } from './pages/DeliveryDetailPage';
+import { DlqPage } from './pages/DlqPage';
+import { LoginPage } from './pages/LoginPage';
+import { OverviewPage } from './pages/OverviewPage';
+
 export function App(): React.JSX.Element {
   return (
-    <main>
-      <h1>Relay</h1>
-      <p>Development environment is running. The inspector UI is not implemented yet.</p>
-    </main>
+    <Routes>
+      <Route path="/login" element={<LoginPage />} />
+      <Route
+        element={
+          <RequireAuth>
+            <Layout />
+          </RequireAuth>
+        }
+      >
+        <Route path="/" element={<OverviewPage />} />
+        <Route path="/deliveries" element={<DeliveriesPage />} />
+        <Route path="/deliveries/:id" element={<DeliveryDetailPage />} />
+        <Route path="/dlq" element={<DlqPage />} />
+        <Route path="/api-keys" element={<ApiKeysPage />} />
+      </Route>
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
   );
 }

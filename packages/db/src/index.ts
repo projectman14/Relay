@@ -89,11 +89,13 @@ export type {
   DlqEntry,
   DeliveryDetail,
   ListAttemptsInput,
+  ListDeliveriesInput,
   ListDlqInput,
 } from './queries/inspection.js';
 export {
   findDeliveryForProject,
   getDeliveryEventPayload,
   listAttemptsForDelivery,
+  listDeliveriesForProject,
   listDlqEntries,
 } from './queries/inspection.js';

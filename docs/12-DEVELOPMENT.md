@@ -67,6 +67,40 @@ why. Docs/05-API.md "CLI" and README "Quickstart" have the full
 contract (forwarding, reconnection, duplicate handling, failure
 semantics).
 
+## Dashboard
+
+`apps/web` is the operator dashboard (ADR-014): a Vite + React +
+TypeScript app that talks to `apps/api` purely through the existing
+management REST API and WebSocket stream — it never bypasses or
+re-implements delivery logic.
+
+```bash
+pnpm --filter @relay/web dev
+```
+
+This starts the Vite dev server (default `http://localhost:5173`). Sign
+in with any active Relay management API key (`POST /api/v1/api-keys` via
+the API, or an existing key) — the dashboard has no separate login
+system.
+
+**API/WebSocket connection**: in dev, Vite proxies `/api/*` (including
+the WebSocket upgrade) to `VITE_API_URL` (default `http://localhost:8080`
+— set it in `apps/web/.env.local` to point elsewhere), so the dashboard
+is same-origin with the API and needs no CORS configuration on
+`apps/api`. In production, deploy the built dashboard behind a reverse
+proxy on the same origin as the API, the same way.
+
+**Auth storage**: the API key lives only in that browser tab's
+`sessionStorage` — cleared on tab close, never shared across tabs, never
+sent anywhere but `Authorization: Bearer <key>` headers to Relay's own
+API. See ADR-014 for the full trade-off discussion.
+
+**Testing**: `pnpm --filter @relay/web test` runs component/unit tests
+against a mocked `fetch` (no real `apps/api` server is started for these
+tests — see ADR-014 "Consequences"). Validate against a real running
+system manually before shipping dashboard changes: `pnpm dev` (root) to
+start `apps/api`/`apps/worker`, then `pnpm --filter @relay/web dev`.
+
 ## Environment configuration
 
 All environment variables live in `.env` (gitignored), based on

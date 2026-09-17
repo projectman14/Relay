@@ -83,6 +83,23 @@ A few properties worth knowing before relying on it day to day:
   own machine, not the server-side destination policy
   (docs/06-SECURITY.md "SSRF"). See ADR-013.
 
+## Operator dashboard
+
+A web dashboard for browsing delivery activity, inspecting deliveries and
+attempts, replaying failed/dead deliveries, and managing API keys:
+
+```bash
+pnpm --filter @relay/web dev
+```
+
+Open the printed URL (default `http://localhost:5173`) and sign in with a
+Relay management API key. See
+[`docs/12-DEVELOPMENT.md`](docs/12-DEVELOPMENT.md) "Dashboard" for env
+vars and local dev details, and
+[ADR-014](docs/adr/014-operator-dashboard.md) for the architecture behind
+it — it is a plain consumer of the existing REST/WebSocket API, never a
+second implementation of the delivery engine.
+
 Project instructions, invariants, and architecture boundaries live in
 [`CLAUDE.md`](CLAUDE.md). Full documentation is indexed under
 [`docs/`](docs/).

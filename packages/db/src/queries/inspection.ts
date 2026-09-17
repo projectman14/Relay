@@ -111,17 +111,36 @@ export interface ListDlqInput {
   createdBefore?: Date;
 }
 
-/**
- * Lists `dead` deliveries (the DLQ — docs/04-DELIVERY-ENGINE.md "Dead
- * letter queue": a logical view over `deliveries.status = 'dead'`, not a
- * second physical queue), newest first, keyset-paginated on
- * `(created_at, id)` DESC. Each entry includes its most recent attempt
- * (a single bounded follow-up query over just this page's delivery IDs —
- * never N+1, never unbounded).
- */
-export async function listDlqEntries(db: RelayDb, input: ListDlqInput): Promise<DlqEntry[]> {
-  const conditions = [eq(deliveries.status, 'dead'), eq(events.projectId, input.projectId)];
+export interface ListDeliveriesInput {
+  projectId: string;
+  limit: number;
+  cursor?: DlqCursor | null;
+  /** Omitted = every status (the general delivery list, PR 13's
+   * dashboard "Deliveries" page). A specific status narrows it — see
+   * `listDlqEntries` below, which is this function with `status:
+   * 'dead'` fixed, preserving its exact prior query behavior. */
+  status?: string;
+  destinationId?: string;
+  sourceId?: string;
+  createdAfter?: Date;
+  createdBefore?: Date;
+}
 
+/**
+ * Lists deliveries for a project, newest first, keyset-paginated on
+ * `(created_at, id)` DESC, each with its most recent attempt (a single
+ * bounded follow-up query over just this page's delivery IDs — never
+ * N+1, never unbounded). The shared implementation behind both
+ * `GET /api/v1/deliveries` (docs/05-API.md "Deliveries") and
+ * `listDlqEntries` (docs/04-DELIVERY-ENGINE.md "Dead letter queue").
+ */
+export async function listDeliveriesForProject(
+  db: RelayDb,
+  input: ListDeliveriesInput,
+): Promise<DlqEntry[]> {
+  const conditions = [eq(events.projectId, input.projectId)];
+
+  if (input.status) conditions.push(eq(deliveries.status, input.status));
   if (input.destinationId) conditions.push(eq(deliveries.destinationId, input.destinationId));
   if (input.sourceId) conditions.push(eq(events.sourceId, input.sourceId));
   if (input.createdAfter) conditions.push(gte(deliveries.createdAt, input.createdAfter));
@@ -171,4 +190,11 @@ export async function listDlqEntries(db: RelayDb, input: ListDlqInput): Promise<
     destination: { id: row.destinationId, name: row.destinationName, url: row.destinationUrl },
     lastAttempt: lastAttemptByDelivery.get(row.delivery.id) ?? null,
   }));
+}
+
+/** `listDeliveriesForProject` with `status: 'dead'` fixed — preserves
+ * this function's exact prior behavior/signature; see that function's
+ * doc comment for the shared query. */
+export async function listDlqEntries(db: RelayDb, input: ListDlqInput): Promise<DlqEntry[]> {
+  return listDeliveriesForProject(db, { ...input, status: 'dead' });
 }
