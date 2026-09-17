@@ -560,6 +560,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plus updated tests across `packages/core`, `packages/redis`,
   `packages/db`, `apps/api`, and `apps/worker` for the new `sourceId`
   field.
+- Source & destination management API (ADR-015):
+  `POST/GET/PATCH/DELETE /api/v1/sources` and `/api/v1/destinations`,
+  completing a gap documented in `docs/05-API.md` since the original API
+  contract but never implemented — previously the only way to get a
+  source or destination into the system was a direct database insert.
+  Every route is authenticated and project-scoped under the same "not
+  found OR not yours" uniform-404 rule as every other management
+  endpoint; `GET` list routes are keyset-paginated (ADR-008), `?limit`
+  capped at 100. Destination `url` is validated as a well-formed
+  `http(s)://` URL with no embedded credentials or fragment (no SSRF
+  blocking — see Security below and ADR-015). An optional destination
+  `sourceId` is verified to belong to the same project before being
+  accepted, on both create and update, inside the same transaction as
+  the write. `packages/db` gained `createSource`/`listSourcesForProject`/
+  `findSourceForProject`/`updateSource`/`expireSource` and
+  `createDestination`/`listDestinationsForProject`/
+  `findDestinationForProject`/`updateDestination`/`disableDestination`.
+  No new database migration and no new environment variable — both
+  tables already had the columns needed. 113 new tests across
+  `packages/db/src/queries/sources.test.ts` (new file),
+  `packages/db/src/queries/destinations.test.ts` (extended), and two new
+  `apps/api` integration test files, covering create/list/get/update/
+  soft-delete, project isolation, keyset pagination with no overlap
+  between pages, cross-project `sourceId` rejection, existing database
+  CHECK constraints, and — the key regression case — that soft-deleting
+  a source/destination that already has real event/delivery/attempt
+  history succeeds with no foreign-key violation and leaves that history
+  completely untouched.
 
 ### Security
 
@@ -617,6 +645,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `dangerouslySetInnerHTML` or otherwise interprets untrusted content as
   HTML. The dashboard never attempts to "unredact" anything the backend
   already redacted (signing secrets, API key secrets, sensitive headers).
+- Source/destination signing secrets (ADR-015): `encryptSecret`
+  (`apps/api/src/secrets.ts`, AES-256-GCM, already used one-way by
+  ingestion's decrypt path) gets its first production write path —
+  plaintext secrets submitted to `POST`/`PATCH /api/v1/sources` and
+  `/api/v1/destinations` are encrypted before persistence and never
+  returned in any response, on any route, verified by dedicated tests
+  asserting the plaintext and the stored ciphertext both never appear in
+  a response body. Destination `url` validation is explicitly
+  well-formedness-only (no embedded credentials, no fragment,
+  `http(s)://` only) with no SSRF/private-network blocking — a
+  documented, intentional self-hosted-MVP scope boundary
+  (docs/06-SECURITY.md "SSRF"; ADR-015), not an oversight.
 
 ### Architecture
 
@@ -738,6 +778,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one was judged out of proportion for this change — component/unit
   tests use a mocked `fetch` instead, validated by a manual end-to-end
   smoke test before merge.
+- ADR-015: source/destination management completes a gap that had sat
+  documented-but-unimplemented in `docs/05-API.md` since the original API
+  contract. Soft-delete (`sources.expires_at`, `destinations.disabled_at`)
+  was chosen over a real row delete specifically because every FK in
+  `schema.ts` is `ON DELETE RESTRICT` — confirmed by inspection before
+  writing any route code, not discovered by a failing test — and both
+  columns already existed, so this PR required no migration. Destination
+  `url` validation deliberately stops at well-formedness, mirroring
+  `packages/cli`'s `--forward-to` validator's scope boundary exactly, for
+  the same self-hosted-MVP reason documented in `docs/06-SECURITY.md`
+  "SSRF". Confirmed by direct inspection of `apps/worker/src/execution/
+  destination-admission.ts` that destination config is loaded fresh from
+  PostgreSQL per delivery attempt with no caching, so this PR introduces
+  no cache-invalidation mechanism and no new Redis coordination — a
+  `PATCH` to `maxConcurrency`/`rateLimitRps` just works on the next
+  attempt, by construction of code that already existed.
 
 - Selected Drizzle ORM (not Prisma, per `CLAUDE.md`) with `drizzle-kit` as
   the migration/query-builder tooling for `packages/db`, since the

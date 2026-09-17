@@ -20,9 +20,21 @@ export type {
 } from './queries/deliveries.js';
 export { findDeliveryStatuses, findSchedulableDeliveries } from './queries/deliveries.js';
 
-export type { DestinationRow } from './queries/destinations.js';
+export type {
+  CreateDestinationInput,
+  CreateDestinationResult,
+  DestinationRow,
+  ListDestinationsInput,
+  UpdateDestinationInput,
+  UpdateDestinationResult,
+} from './queries/destinations.js';
 export {
+  createDestination,
+  disableDestination,
+  findDestinationForProject,
   listActiveDestinationsForSource,
+  listDestinationsForProject,
+  updateDestination,
   updateDestinationCircuitState,
 } from './queries/destinations.js';
 
@@ -35,8 +47,21 @@ export type {
 } from './queries/ingest.js';
 export { ingestEvent } from './queries/ingest.js';
 
-export type { SourceRow } from './queries/sources.js';
-export { findSourceById, isSourceExpired } from './queries/sources.js';
+export type {
+  CreateSourceInput,
+  ListSourcesInput,
+  SourceRow,
+  UpdateSourceInput,
+} from './queries/sources.js';
+export {
+  createSource,
+  expireSource,
+  findSourceById,
+  findSourceForProject,
+  isSourceExpired,
+  listSourcesForProject,
+  updateSource,
+} from './queries/sources.js';
 
 export type {
   ClaimPendingDeliveryInput,

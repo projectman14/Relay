@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import type { AuthRateLimitConfig } from './auth.js';
 import { apiKeysPlugin } from './api-keys/route.js';
 import { deliveriesPlugin } from './deliveries/route.js';
+import { destinationsPlugin } from './destinations/route.js';
 import { dlqPlugin } from './dlq/route.js';
 import type { Env } from './env.js';
 import { errorEnvelope } from './http-errors.js';
@@ -17,6 +18,7 @@ import { ingestionPlugin } from './ingestion/route.js';
 import { createLogger } from './logger.js';
 import { createManagementMetrics } from './management-metrics.js';
 import { createIngestMetrics } from './metrics.js';
+import { sourcesPlugin } from './sources/route.js';
 import { createWsBroadcaster } from './ws/broadcaster.js';
 import { WsConnectionRegistry } from './ws/connection-registry.js';
 import { createWebSocketMetrics } from './ws/metrics.js';
@@ -45,9 +47,11 @@ export interface AppDependencies {
  * Builds the Fastify instance: infrastructure endpoints (`/healthz`,
  * `/readyz`, `/metrics`), webhook ingestion (`POST /in/:sourceId`), the
  * operator recovery surface — delivery inspection, DLQ listing, and
- * replay (docs/05-API.md "Deliveries", "DLQ", "Replay") — and the
- * management API-key lifecycle (docs/05-API.md "API keys", ADR-011).
- * Sources/destinations/events CRUD are still a follow-up feature.
+ * replay (docs/05-API.md "Deliveries", "DLQ", "Replay") — the
+ * management API-key lifecycle (docs/05-API.md "API keys", ADR-011), and
+ * source/destination management (docs/05-API.md "Sources",
+ * "Destinations", ADR-015). Events CRUD and event-level replay are still
+ * a follow-up feature.
  *
  * Return type is inferred rather than annotated as `FastifyInstance`: the
  * custom Pino `loggerInstance` narrows the instance's logger type beyond
@@ -152,6 +156,24 @@ export async function buildApp(deps: AppDependencies) {
   await app.register(dlqPlugin({ db: db.db, redis, metrics: managementMetrics, authRateLimit }));
   await app.register(
     apiKeysPlugin({ db: db.db, redis, metrics: managementMetrics, authRateLimit }),
+  );
+  await app.register(
+    sourcesPlugin({
+      db: db.db,
+      redis,
+      metrics: managementMetrics,
+      authRateLimit,
+      encryptionKey: env.ENCRYPTION_KEY,
+    }),
+  );
+  await app.register(
+    destinationsPlugin({
+      db: db.db,
+      redis,
+      metrics: managementMetrics,
+      authRateLimit,
+      encryptionKey: env.ENCRYPTION_KEY,
+    }),
   );
 
   await app.register(

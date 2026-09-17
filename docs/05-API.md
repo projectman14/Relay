@@ -54,23 +54,85 @@ The response is emitted only after the durable transaction commits.
 
 ## Sources
 
-- `GET /api/v1/sources`
-- `POST /api/v1/sources`
-- `GET /api/v1/sources/:id`
-- `PATCH /api/v1/sources/:id`
-- `DELETE /api/v1/sources/:id`
+Implemented (ADR-015). Every route requires authentication and is scoped
+to the caller's authenticated project — a source belonging to a
+different project is indistinguishable from a nonexistent one (uniform
+`404`).
 
-Creation should not repeatedly return plaintext secrets.
+- `POST /api/v1/sources` — `name` (required), `provider` (required),
+  `signingSecret` (optional plaintext; encrypted at rest before
+  persistence, never stored or returned as plaintext), `expiresAt`
+  (optional ISO 8601). Returns `201` with metadata only — the plaintext
+  secret and its ciphertext are never included in any response, on this
+  or any other route below.
+- `GET /api/v1/sources` — keyset-paginated (ADR-008), `?limit` (max 100,
+  default 20), `?cursor`.
+- `GET /api/v1/sources/:id` — `404` if nonexistent or belongs to another
+  project.
+- `PATCH /api/v1/sources/:id` — partial update: `name`, `provider`,
+  `signingSecret` (re-encrypts and replaces the stored secret),
+  `expiresAt` (send `null` explicitly to clear it). Request body must
+  contain at least one field.
+- `DELETE /api/v1/sources/:id` — **soft delete**: sets `expiresAt = now`
+  rather than removing the row (every FK referencing `sources.id` is `ON
+  DELETE RESTRICT`, so a real delete would fail once the source has ever
+  received an event — see ADR-015). The source immediately fails
+  `isSourceExpired`'s check, the same one ingestion already applies.
+  Existing event/delivery/attempt history referencing the source is
+  untouched. Returns `200` with the now-expired resource.
+
+Response shape (create/get/patch/delete): `{id, name, provider, createdAt,
+expiresAt}`. List: `{sources: [...], nextCursor}`.
 
 ## Destinations
 
-- `GET /api/v1/destinations`
-- `POST /api/v1/destinations`
-- `GET /api/v1/destinations/:id`
-- `PATCH /api/v1/destinations/:id`
-- `DELETE /api/v1/destinations/:id`
+Implemented (ADR-015). Same authentication/project-scoping/uniform-404
+rules as Sources above.
 
-Destination creation must validate URL policy before persistence in hosted mode.
+- `POST /api/v1/destinations` — `name` (required), `type` (optional,
+  defaults to `"http"`), `url` (required — validated as well-formed
+  `http://`/`https://` with no embedded credentials and no fragment; see
+  "URL validation" below), `sourceId` (optional; if provided, must belong
+  to the same project or the request is rejected), `signingSecret`
+  (required plaintext, encrypted at rest, never returned),
+  `maxConcurrency`/`rateLimitRps`/`retryPolicy` (all optional, schema
+  defaults apply). Returns `201` with metadata only.
+- `GET /api/v1/destinations` — keyset-paginated, `?limit` (max 100,
+  default 20), `?cursor`, optional `?sourceId` filter.
+- `GET /api/v1/destinations/:id` — `404` if nonexistent or belongs to
+  another project.
+- `PATCH /api/v1/destinations/:id` — partial update: `name`, `url`
+  (same validation as create), `maxConcurrency`, `rateLimitRps` (send
+  `null` to clear), `retryPolicy`, `sourceId` (send `null` to unscope
+  back to "any source in the project"), `disabledAt` (send `null` to
+  re-enable a soft-deleted destination). Request body must contain at
+  least one field. Reassigning `sourceId` to a source belonging to a
+  different project is rejected with `422 SOURCE_NOT_FOUND` — never
+  silently applied, never revealing whether that ID exists elsewhere.
+- `DELETE /api/v1/destinations/:id` — **soft delete**: sets `disabledAt =
+  now` rather than removing the row (every FK referencing
+  `destinations.id` is `ON DELETE RESTRICT` — see ADR-015). The
+  destination is immediately excluded from new-delivery routing (the
+  same `disabled_at IS NULL` check the routing/admission layer already
+  applies) — existing delivery/attempt history is untouched, and a
+  destination's `maxConcurrency`/`rateLimitRps` changes from `PATCH` take
+  effect on the very next delivery attempt with no additional
+  propagation delay (the worker loads this row fresh from PostgreSQL per
+  attempt; see ADR-015). Returns `200` with the now-disabled resource.
+
+### URL validation
+
+Well-formed `http://`/`https://` URLs only; no embedded credentials
+(`user:pass@`); no fragment. **This is well-formedness validation only —
+it does not block loopback/private-network/cloud-metadata addresses.**
+The self-hosted MVP treats the operator holding a management API
+credential as trusted to configure legitimate destination URLs
+(docs/06-SECURITY.md "SSRF"); a hosted/multi-tenant deployment must add
+the full SSRF policy separately (see ADR-015).
+
+Response shape (create/get/patch/delete): `{id, name, type, url,
+sourceId, maxConcurrency, rateLimitRps, retryPolicy, circuitState,
+disabledAt, createdAt}`. List: `{destinations: [...], nextCursor}`.
 
 ## Events
 
