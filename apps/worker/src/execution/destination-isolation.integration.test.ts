@@ -655,7 +655,14 @@ describe('destination circuit breaker (end-to-end)', () => {
     const rejected = await insertClaimedDelivery(project, source, destination.id, 'worker-b', {
       attemptCount: 1,
     });
-    const { executor } = makeExecutor('worker-b');
+    // This check never waits for cooldown — it's asserting the circuit
+    // stays open immediately after opening, not exercising the cooldown
+    // boundary. A large cooldown override here removes the wall-clock
+    // race against how long inserting/admitting this one extra delivery
+    // happens to take on a loaded CI runner (the "7, 8."/"9."/"11." tests
+    // below cover the actual cooldown-expiry behavior with the real
+    // BASE_ADMISSION_OPTIONS.circuitCooldownMs).
+    const { executor } = makeExecutor('worker-b', { circuitCooldownMs: 60_000 });
     await executor(rejected, { renew: () => Promise.resolve(true) });
 
     expect(hits).toBe(BASE_ADMISSION_OPTIONS.circuitFailureThreshold); // no additional HTTP call
