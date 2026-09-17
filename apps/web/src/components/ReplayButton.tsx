@@ -44,6 +44,22 @@ export function ReplayButton({ deliveryId, status }: { deliveryId: string; statu
   // ambiguity); a fresh click after success/dismissal gets a new one.
   const idempotencyKeyRef = useRef<string | null>(null);
 
+  // `DeliveryDetailPage` stays mounted across a `/deliveries/:id`
+  // navigation (only the route param changes, not the component), so
+  // this component's own local state would otherwise keep showing a
+  // previous delivery's replay result after navigating to a different
+  // one. Resetting during render (React's documented "adjusting state
+  // when a prop changes" pattern) rather than in a `useEffect` avoids a
+  // one-frame flash of the stale result before it clears.
+  const [trackedDeliveryId, setTrackedDeliveryId] = useState(deliveryId);
+  if (deliveryId !== trackedDeliveryId) {
+    setTrackedDeliveryId(deliveryId);
+    setState('idle');
+    setError(null);
+    setNewDeliveryId(null);
+    idempotencyKeyRef.current = null;
+  }
+
   if (!isReplayEligible(status) && state !== 'success') return null;
 
   async function submit() {
