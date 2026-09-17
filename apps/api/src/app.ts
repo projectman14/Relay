@@ -13,6 +13,7 @@ import { deliveriesPlugin } from './deliveries/route.js';
 import { destinationsPlugin } from './destinations/route.js';
 import { dlqPlugin } from './dlq/route.js';
 import type { Env } from './env.js';
+import { eventsPlugin } from './events/route.js';
 import { errorEnvelope } from './http-errors.js';
 import { ingestionPlugin } from './ingestion/route.js';
 import { createLogger } from './logger.js';
@@ -48,10 +49,11 @@ export interface AppDependencies {
  * `/readyz`, `/metrics`), webhook ingestion (`POST /in/:sourceId`), the
  * operator recovery surface — delivery inspection, DLQ listing, and
  * replay (docs/05-API.md "Deliveries", "DLQ", "Replay") — the
- * management API-key lifecycle (docs/05-API.md "API keys", ADR-011), and
+ * management API-key lifecycle (docs/05-API.md "API keys", ADR-011),
  * source/destination management (docs/05-API.md "Sources",
- * "Destinations", ADR-015). Events CRUD and event-level replay are still
- * a follow-up feature.
+ * "Destinations", ADR-015), and read-only event inspection
+ * (docs/05-API.md "Events"). Event-level replay and event mutation are
+ * still a follow-up feature.
  *
  * Return type is inferred rather than annotated as `FastifyInstance`: the
  * custom Pino `loggerInstance` narrows the instance's logger type beyond
@@ -175,6 +177,7 @@ export async function buildApp(deps: AppDependencies) {
       encryptionKey: env.ENCRYPTION_KEY,
     }),
   );
+  await app.register(eventsPlugin({ db: db.db, redis, metrics: managementMetrics, authRateLimit }));
 
   await app.register(
     wsRoutePlugin({

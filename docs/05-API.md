@@ -136,18 +136,61 @@ disabledAt, createdAt}`. List: `{destinations: [...], nextCursor}`.
 
 ## Events
 
-- `GET /api/v1/events`
-- `GET /api/v1/events/:id`
+Implemented (read-only inspection). Every route requires authentication
+and is scoped to the caller's authenticated project — an event belonging
+to a different project is indistinguishable from a nonexistent one
+(uniform `404`). Closes a real inspectability gap: an event ingested for
+a source with no currently-configured destinations gets zero delivery
+rows (a source can exist with no destinations, or every matching
+destination can be disabled) — until this endpoint existed, such an
+event's payload was unreachable through any API, since
+`GET /api/v1/deliveries/:id/payload` is keyed by a delivery ID that
+simply doesn't exist for it.
 
-Initial filters:
-- source;
-- destination;
-- delivery status;
-- dedup key;
-- received time range.
+- `GET /api/v1/events` — keyset-paginated (ADR-008), `?limit` (max 100,
+  default 20), `?cursor`. Filters: `?sourceId`, `?dedupKey`,
+  `?receivedAfter`/`?receivedBefore` (ISO 8601), `?destinationId`,
+  `?deliveryStatus` (one of `pending`/`in_flight`/`succeeded`/`failed`/
+  `dead`/`paused`).
 
-(Filtering by a single event ID is covered by `GET /api/v1/events/:id`, not
-a list filter.)
+  **`destinationId` and `deliveryStatus` are delivery-based filters, not
+  properties of the event itself.** An event has no single status of its
+  own — it can fan out to many destinations via `deliveries`, each with
+  an independent status. `?destinationId=X` means *"this event has at
+  least one delivery to destination X"*; `?deliveryStatus=failed` means
+  *"this event has at least one delivery in status `failed`"*. When both
+  are given together, they must be satisfied by the **same** delivery —
+  `?destinationId=X&deliveryStatus=failed` does **not** match an event
+  whose delivery to X succeeded and whose delivery to a *different*
+  destination failed; it only matches when the delivery to X itself is
+  `failed`.
+
+  Response: `{events: [...], nextCursor}`. Each entry is a summary only —
+  `{id, sourceId, receivedAt, method, contentType, bodySize,
+  signatureValid, dedupKey}` — never `headers`, `body`, or `deliveries`.
+
+- `GET /api/v1/events/:id` — full event metadata plus a bounded summary
+  of every delivery this event fanned out to (never the full attempt
+  history — fetch that via `GET /api/v1/deliveries/:id/attempts` — and
+  never the raw payload — fetch that via the endpoint below). An event
+  with zero deliveries returns `deliveries: []`, not a `404` — the event
+  itself still exists and is still fully inspectable.
+
+  Response: `{id, sourceId, receivedAt, method, contentType, bodySize,
+  signatureValid, dedupKey, headers, parsed, deliveries: [{deliveryId,
+  destinationId, destinationName, status, attemptCount}, ...]}`.
+  `headers` is redacted using the same `redactSensitiveHeaders` utility
+  every other inspection endpoint uses — never a second redaction
+  implementation. `parsed` reflects the stored column exactly; the
+  current ingestion implementation always persists it as `null` (no
+  parsing functionality exists yet), and this endpoint does not add any.
+
+- `GET /api/v1/events/:id/payload` — the exact original raw bytes
+  (`events.body`) with the original content type, never re-serialized —
+  identical contract to `GET /api/v1/deliveries/:id/payload`, but queries
+  `events` directly rather than joining through a delivery, so it works
+  for **any** event regardless of how many deliveries (including zero)
+  it has.
 
 ## Pagination
 
