@@ -653,6 +653,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   inserted), `packages/verify/src/index.test.ts` (new file), and new
   cases in `apps/api/src/sources/route.integration.test.ts` for
   provider rejection on both create and update.
+- Immediate scheduling of newly-ingested deliveries
+  (`apps/api/src/ingestion/schedule-created-deliveries.ts`, new file):
+  closes the first-delivery latency gap where a freshly ingested
+  delivery was only ever scheduled into Redis by the next reconciliation
+  tick (`RECONCILIATION_INTERVAL_MS`, ~30s default) — the ingestion
+  route now schedules every delivery it just created into Redis
+  immediately after the transaction commits, using the exact same
+  `scheduleDeliveries` primitive reconciliation itself calls. Mirrors
+  the route's existing fire-and-forget WebSocket-publish shape exactly
+  (`apps/api/src/ws/publish-delivery-event.ts`) and for the same reason:
+  the ingest response's latency and success must never depend on Redis
+  (docs/02-ARCHITECTURE.md "Ingest path") — a scheduling failure is
+  caught, counted (`relay_ingest_schedule_failures_total`, new metric),
+  and logged as a warning, never surfaced as a request failure.
+  Reconciliation is completely unchanged and remains the recovery
+  backstop for whatever this fast path misses (a Redis failure at
+  ingest time, a lost/rebuilt Redis, a crash before the schedule call
+  runs) — scheduling the same delivery ID through both paths is safe by
+  construction (`ZADD` is idempotent per member; already proven by
+  `packages/redis/src/scheduler.test.ts`'s "updates the score
+  (reschedule) rather than duplicating the member"). No schema change,
+  no new environment variable, no change to the delivery state machine,
+  lease claiming, retry/backoff, or worker admission. 5 new tests in
+  `apps/api/src/ingestion/ingest.integration.test.ts` (real Postgres +
+  real Redis): immediate presence in Redis's ready set with no
+  reconciliation tick involved, correct fan-out for multi-destination
+  events, no scheduling on the duplicate-webhook path, immediate
+  scheduling plus a simulated reconciliation re-sync of the same
+  delivery never duplicating a ZSET entry, and — the most important
+  regression case — ingestion still succeeding, remaining fully durable
+  in PostgreSQL, and leaving exactly the shape reconciliation recovers,
+  when Redis is entirely unreachable. All 16 pre-existing ingestion
+  tests (signature verification, deduplication, zero-destination events,
+  raw-body fidelity, WebSocket publication, the database-failure case)
+  pass unmodified.
 
 ### Security
 

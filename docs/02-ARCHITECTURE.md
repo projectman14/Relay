@@ -46,7 +46,13 @@ sequenceDiagram
 ```
 
 If Redis is unavailable after commit, the provider still receives success
-because the durable work exists in PostgreSQL.
+because the durable work exists in PostgreSQL. The scheduling step
+itself is fire-and-forget from the response's point of view — it never
+blocks or conditions the HTTP response on Redis succeeding — and a
+missed or failed attempt is recovered by reconciliation
+(docs/04-DELIVERY-ENGINE.md "Reconciliation") on its normal interval, so
+immediate scheduling is a latency optimization on top of that existing
+guarantee, not a new durability dependency.
 
 ## 3. Delivery path
 

@@ -21,10 +21,19 @@
 
 import { closeDb, createDb, schema, type RelayDbHandle } from '@relay/db';
 import { createIsolatedTestDb } from '@relay/db/test-support';
+import {
+  createRedisClient,
+  disconnectRedis,
+  getScheduledCount,
+  peekReadyDeliveryIds,
+  scheduleDeliveries,
+  SCHEDULED_DELIVERIES_KEY,
+  type Redis,
+} from '@relay/redis';
 import { and, eq } from 'drizzle-orm';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { createHmac, randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import { buildApp } from '../app.js';
 import type { Env } from '../env.js';
@@ -43,6 +52,13 @@ interface IngestErrorBody {
 
 const ENCRYPTION_KEY = 'test-encryption-key-for-ingestion-tests';
 const MIGRATIONS_FOLDER = '../../packages/db/migrations';
+const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6379';
+
+function withLogicalDb(url: string, db: number): string {
+  const parsed = new URL(url);
+  parsed.pathname = `/${db}`;
+  return parsed.toString();
+}
 
 function testEnv(overrides: Partial<Env> = {}): Env {
   return {
@@ -507,4 +523,209 @@ describe('POST /in/:sourceId — database failure', () => {
     await closeDb(brokenHandle);
     await teardownWorking();
   });
+});
+
+describe('POST /in/:sourceId — immediate Redis scheduling', () => {
+  // Logical DB 13 — used elsewhere only by packages/redis's
+  // event-publisher.test.ts, which is pure pub/sub (PUBLISH/SUBSCRIBE)
+  // and never writes a persistent key, so it can never collide with or
+  // be wiped by this suite's ZSET writes, unlike every other logical DB
+  // in this repo's test inventory, all of which already have at least
+  // one file that calls `flushdb()`.
+  let realRedis: Redis;
+  let schedulingApp: Awaited<ReturnType<typeof buildApp>>;
+
+  beforeAll(async () => {
+    realRedis = createRedisClient({ url: withLogicalDb(REDIS_URL, 13) });
+    schedulingApp = await buildApp({ env: testEnv(), db: dbHandle, redis: realRedis });
+  });
+
+  afterAll(async () => {
+    await schedulingApp.close();
+    disconnectRedis(realRedis);
+  });
+
+  afterEach(async () => {
+    await realRedis.del(SCHEDULED_DELIVERIES_KEY);
+  });
+
+  it('schedules a newly-created delivery into Redis immediately — no reconciliation tick required', async () => {
+    const project = await insertProject();
+    const source = await insertSource(project.id);
+    const destination = await insertDestination(project.id);
+
+    const response = await schedulingApp.inject({
+      method: 'POST',
+      url: `/in/${source.id}`,
+      headers: { 'content-type': 'application/json' },
+      payload: Buffer.from('{"immediate":true}'),
+    });
+    expect(response.statusCode).toBe(201);
+    const { id: eventId } = response.json<IngestSuccessBody>();
+
+    const [deliveryRow] = await deliveriesForEvent(eventId);
+    expect(deliveryRow).toBeDefined();
+    expect(deliveryRow!.destinationId).toBe(destination.id);
+
+    // Present in Redis's ready set right after the response — this
+    // suite's `realRedis` is never touched by reconciliation (no
+    // reconciliation loop runs in this test file at all), so the only
+    // way this entry can exist is the ingestion route's own immediate
+    // scheduling call.
+    const readyIds = await peekReadyDeliveryIds(realRedis, new Date(), 100);
+    expect(readyIds).toContain(deliveryRow!.id);
+  });
+
+  it('schedules one entry per delivery for a multi-destination fan-out', async () => {
+    const project = await insertProject();
+    const source = await insertSource(project.id);
+    const destA = await insertDestination(project.id);
+    const destB = await insertDestination(project.id);
+
+    const response = await schedulingApp.inject({
+      method: 'POST',
+      url: `/in/${source.id}`,
+      headers: { 'content-type': 'application/json' },
+      payload: Buffer.from('{}'),
+    });
+    expect(response.statusCode).toBe(201);
+    const { id: eventId } = response.json<IngestSuccessBody>();
+
+    const deliveryRows = await deliveriesForEvent(eventId);
+    expect(deliveryRows).toHaveLength(2);
+
+    const readyIds = await peekReadyDeliveryIds(realRedis, new Date(), 100);
+    expect(readyIds).toEqual(expect.arrayContaining(deliveryRows.map((d) => d.id)));
+    expect(new Set([destA.id, destB.id]).size).toBe(2); // sanity: two distinct destinations really were created
+  });
+
+  it('a duplicate webhook schedules nothing new (no createdDeliveries to schedule)', async () => {
+    const project = await insertProject();
+    const source = await insertSource(project.id);
+    await insertDestination(project.id);
+
+    const first = await schedulingApp.inject({
+      method: 'POST',
+      url: `/in/${source.id}`,
+      headers: { 'content-type': 'application/json', 'idempotency-key': 'sched-dedupe' },
+      payload: Buffer.from('{}'),
+    });
+    expect(first.statusCode).toBe(201);
+    await realRedis.del(SCHEDULED_DELIVERIES_KEY); // isolate: only inspect what the SECOND call schedules
+
+    const second = await schedulingApp.inject({
+      method: 'POST',
+      url: `/in/${source.id}`,
+      headers: { 'content-type': 'application/json', 'idempotency-key': 'sched-dedupe' },
+      payload: Buffer.from('{}'),
+    });
+    expect(second.statusCode).toBe(200);
+    expect(second.json<IngestSuccessBody>().duplicate).toBe(true);
+
+    expect(await getScheduledCount(realRedis)).toBe(0);
+  });
+
+  it('immediate scheduling and a later reconciliation-style re-sync of the same delivery never create a duplicate ZSET entry', async () => {
+    const project = await insertProject();
+    const source = await insertSource(project.id);
+    await insertDestination(project.id);
+
+    const response = await schedulingApp.inject({
+      method: 'POST',
+      url: `/in/${source.id}`,
+      headers: { 'content-type': 'application/json' },
+      payload: Buffer.from('{}'),
+    });
+    const { id: eventId } = response.json<IngestSuccessBody>();
+    const [deliveryRow] = await deliveriesForEvent(eventId);
+
+    expect(await getScheduledCount(realRedis)).toBe(1);
+
+    // Simulate reconciliation's own sync pass re-scheduling the exact
+    // same delivery it would independently discover as due-and-pending
+    // in PostgreSQL (apps/worker/src/reconciliation/reconcile.ts calls
+    // this identical @relay/redis primitive with the same shape) —
+    // scheduling coordination state is ZADD-idempotent by construction
+    // (packages/redis/src/scheduler.test.ts "updates the score
+    // (reschedule) rather than duplicating the member"), so this must
+    // never create a second entry for the same delivery ID.
+    await scheduleDeliveries(realRedis, [
+      { deliveryId: deliveryRow!.id, nextAttemptAt: deliveryRow!.nextAttemptAt! },
+    ]);
+
+    expect(await getScheduledCount(realRedis)).toBe(1);
+    const readyIds = await peekReadyDeliveryIds(realRedis, new Date(), 100);
+    expect(readyIds.filter((id) => id === deliveryRow!.id)).toHaveLength(1);
+  });
+});
+
+describe('POST /in/:sourceId — Redis scheduling failure', () => {
+  it('still succeeds, remains durable in PostgreSQL, and leaves data reconciliation can recover when Redis is unreachable', async () => {
+    const project = await insertProject();
+    const source = await insertSource(project.id);
+    const destination = await insertDestination(project.id);
+
+    // Same established pattern as this file's "database failure" test
+    // and apps/api/src/deliveries/route.integration.test.ts's "leaves a
+    // DB-recoverable pending delivery when Redis scheduling fails": a
+    // real client pointed at an unreachable port on the same host, so
+    // every Redis command fails with a real, unmocked connection error.
+    const unreachableRedis = createRedisClient({ url: 'redis://127.0.0.1:59994/0' });
+    const brokenRedisApp = await buildApp({
+      env: testEnv(),
+      db: dbHandle,
+      redis: unreachableRedis,
+    });
+
+    try {
+      const response = await brokenRedisApp.inject({
+        method: 'POST',
+        url: `/in/${source.id}`,
+        headers: { 'content-type': 'application/json' },
+        payload: Buffer.from('{"redisDown":true}'),
+      });
+
+      // Ingestion succeeds regardless — Redis is never a correctness
+      // dependency for durability (docs/02-ARCHITECTURE.md "Ingest path").
+      expect(response.statusCode).toBe(201);
+      const { id: eventId, duplicate } = response.json<IngestSuccessBody>();
+      expect(duplicate).toBe(false);
+
+      const [eventRow] = await dbHandle.db.select().from(events).where(eq(events.id, eventId));
+      expect(eventRow).toBeDefined();
+
+      const deliveryRows = await deliveriesForEvent(eventId);
+      expect(deliveryRows).toHaveLength(1);
+      expect(deliveryRows[0]!.destinationId).toBe(destination.id);
+      // Exactly the shape reconciliation's `findSchedulableDeliveries`
+      // query (apps/worker/src/reconciliation/reconcile.ts) selects on:
+      // status = 'pending' with a real next_attempt_at — no partial or
+      // incorrect state, nothing about this row reveals that Redis
+      // scheduling failed.
+      expect(deliveryRows[0]!.status).toBe('pending');
+      expect(deliveryRows[0]!.nextAttemptAt).not.toBeNull();
+
+      // Recovery proof: using a *working* Redis client (never the broken
+      // one the app used), call the exact same primitive reconciliation
+      // itself calls, with the data reconciliation would have
+      // independently read from PostgreSQL. This is the recovery path
+      // becoming available, not reconciliation's own batching/cursor
+      // logic (already covered by apps/worker/src/reconciliation/
+      // reconcile.test.ts, unmodified and unrelated to this PR).
+      const workingRedis = createRedisClient({ url: withLogicalDb(REDIS_URL, 13) });
+      try {
+        await scheduleDeliveries(workingRedis, [
+          { deliveryId: deliveryRows[0]!.id, nextAttemptAt: deliveryRows[0]!.nextAttemptAt! },
+        ]);
+        const readyIds = await peekReadyDeliveryIds(workingRedis, new Date(), 100);
+        expect(readyIds).toContain(deliveryRows[0]!.id);
+      } finally {
+        await workingRedis.del(SCHEDULED_DELIVERIES_KEY);
+        disconnectRedis(workingRedis);
+      }
+    } finally {
+      await brokenRedisApp.close();
+      disconnectRedis(unreachableRedis);
+    }
+  }, 15_000);
 });

@@ -28,6 +28,7 @@ import {
   type PublishWarnLogger,
 } from '../ws/publish-delivery-event.js';
 import { ingestWebhook, type RejectionReason } from './ingest-webhook.js';
+import { scheduleCreatedDeliveriesBestEffort } from './schedule-created-deliveries.js';
 
 export interface IngestionRouteDependencies {
   db: RelayDb;
@@ -48,6 +49,26 @@ function statusForRejection(reason: RejectionReason): number {
     case 'unverifiable_provider':
       return 500;
   }
+}
+
+/** Fire-and-forget immediate Redis scheduling of every delivery just
+ * created by this ingest — see the call site's comment for why this is
+ * never awaited into the response path. A freshly created pending
+ * delivery always has a `nextAttemptAt` (`packages/core`'s
+ * `createPendingDelivery` sets it to the ingest time) — the filter below
+ * is defensive, not expected to ever drop an entry. */
+function scheduleIngestDeliveries(
+  deps: IngestionRouteDependencies,
+  createdDeliveries: DeliveryInsertRow[],
+  logger: PublishWarnLogger,
+): void {
+  const entries = createdDeliveries
+    .filter((delivery): delivery is DeliveryInsertRow & { nextAttemptAt: Date } =>
+      Boolean(delivery.nextAttemptAt),
+    )
+    .map((delivery) => ({ deliveryId: delivery.id, nextAttemptAt: delivery.nextAttemptAt }));
+
+  void scheduleCreatedDeliveriesBestEffort(deps.redis, entries, deps.metrics, logger);
 }
 
 /** Fire-and-forget publish of one `delivery.pending` event per delivery
@@ -202,11 +223,16 @@ export function ingestionPlugin(deps: IngestionRouteDependencies): FastifyPlugin
 
         // Fire-and-forget, deliberately never awaited: the ingest
         // response's latency/success must never depend on Redis
-        // (docs/02-ARCHITECTURE.md "Ingest path") — this publishes
+        // (docs/02-ARCHITECTURE.md "Ingest path") — both calls below run
         // AFTER the durable commit `outcome` above already proves
-        // happened, purely as a best-effort live notification
-        // (ADR-012). A duplicate has no new deliveries to announce.
+        // happened. Scheduling puts the delivery in front of the
+        // worker's claim loop immediately instead of waiting for the
+        // next reconciliation tick; publishing is a best-effort live
+        // notification (ADR-012). Two independent, unrelated concerns —
+        // a failure in one never affects the other. A duplicate has no
+        // new deliveries to schedule or announce.
         if (outcome.kind === 'created') {
+          scheduleIngestDeliveries(deps, outcome.createdDeliveries, request.log);
           publishIngestDeliveryEvents(
             deps,
             outcome.projectId,

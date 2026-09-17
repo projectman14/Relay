@@ -26,6 +26,17 @@ A scheduler loop retrieves ready candidates.
 
 Candidate selection/removal should be atomic where multiple workers can race.
 
+A newly-ingested delivery is scheduled immediately, right after its
+PostgreSQL transaction commits (docs/02-ARCHITECTURE.md "Ingest path") —
+this is the normal, fast path; a delivery does not wait for
+reconciliation under ordinary operation. Reconciliation (below) is the
+recovery/correctness backstop for whatever this fast path misses (a
+Redis failure at ingest time, a lost/rebuilt Redis, a process crash
+before the schedule call runs), not the primary way scheduling happens.
+Scheduling the same delivery ID through both paths is safe: `ZADD`
+against the `relay:scheduled` sorted set is idempotent per member, so a
+repeat call only updates a score, never creates a duplicate entry.
+
 ## Authoritative claim
 
 A candidate is not owned merely because Redis returned it.
@@ -225,7 +236,10 @@ establishes for scheduling generally.
 ## Reconciliation
 
 A reconciler periodically compares authoritative PostgreSQL state with
-scheduling state.
+scheduling state. It is the recovery/correctness backstop behind
+immediate ingest-time scheduling (see "Scheduler" above) — normal
+operation does not depend on it to make a delivery schedulable in the
+first place, only to repair what the fast path missed.
 
 It should:
 - re-enqueue pending work that is due and absent from Redis;
